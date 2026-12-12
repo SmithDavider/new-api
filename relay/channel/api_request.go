@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	common2 "github.com/QuantumNous/new-api/common"
@@ -649,8 +650,41 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 
+	// Bound how long a stream may wait for the upstream response headers. A
+	// stalled upstream used to hang until the client gave up; the stream idle
+	// timer only starts after headers arrive, so it cannot cover this window.
+	firstByteTimedOut := atomic.Bool{}
+	var firstByteTimer *time.Timer
+	var firstByteCancel context.CancelFunc
+	if info.IsStream && common2.RelayFirstByteTimeout > 0 {
+		timeout := time.Duration(common2.RelayFirstByteTimeout) * time.Second
+		firstByteCtx, cancel := context.WithCancel(req.Context())
+		req = req.WithContext(firstByteCtx)
+		firstByteCancel = cancel
+		firstByteTimer = time.AfterFunc(timeout, func() {
+			firstByteTimedOut.Store(true)
+			firstByteCancel()
+		})
+	}
 	resp, err := relayClient.Do(req)
+	if firstByteTimer != nil {
+		// The timer only covers the wait for headers; the body stream must stay
+		// alive after a successful Do.
+		firstByteTimer.Stop()
+	}
 	if err != nil {
+		if firstByteCancel != nil {
+			firstByteCancel()
+		}
+		if firstByteTimedOut.Load() {
+			timeoutErr := types.NewErrorWithStatusCode(
+				fmt.Errorf("upstream first byte timeout: no response headers within %ds", common2.RelayFirstByteTimeout),
+				types.ErrorCodeDoRequestFailed,
+				http.StatusGatewayTimeout,
+			)
+			logger.LogError(c, "do request failed: "+timeoutErr.Error())
+			return nil, timeoutErr
+		}
 		logger.LogError(c, "do request failed: "+err.Error())
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
 	}

@@ -119,6 +119,11 @@ var BatchUpdateInterval int
 
 var RelayTimeout int // unit is second
 
+// RelayFirstByteTimeout bounds how long a streaming request may wait for the
+// upstream response headers. 0 disables the guard (the old behaviour, where a
+// stalled upstream hangs until the client gives up).
+var RelayFirstByteTimeout int // unit is second
+
 var RelayIdleConnTimeout int // unit is second
 var RelayMaxIdleConns int
 var RelayMaxIdleConnsPerHost int
