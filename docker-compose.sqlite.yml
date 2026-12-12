@@ -1,0 +1,25 @@
+# 单容器 SQLite 部署：数据库与日志都持久化在宿主机 ./data
+#
+# 使用方式：
+#   docker compose -f docker-compose.sqlite.yml up -d --build
+# 浏览器访问：http://<服务器IP>:3000，首次进入 /setup 初始化向导
+
+services:
+  new-api:
+    build: .
+    image: new-api-sqlite:latest
+    container_name: new-api
+    restart: always
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      SQLITE_PATH: /data/one-api.db?_busy_timeout=30000
+      TZ: Asia/Shanghai
+      ERROR_LOG_ENABLED: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/status | grep -q '\"success\":true' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
