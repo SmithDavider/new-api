@@ -576,7 +576,6 @@ func (b *chatMessageBuilder) addMessage(role string, content any, followedByUser
 				return
 			}
 		}
-		b.attachPendingReasoningToPrevious()
 		b.flushOrphans()
 		b.messages = append(b.messages, dto.Message{Role: "assistant", Content: chatContent})
 		b.seenNonSystem = true
