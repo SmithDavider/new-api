@@ -24,6 +24,10 @@ const (
 	ResponsesInputTypeCustomToolOutput   = responsesInputTypeCustomToolOutput
 )
 
+// ResponsesRequestToChatCompletionsRequest converts an OpenAI Responses request
+// into a Chat Completions request that stays acceptable to strict
+// OpenAI-compatible gateways. Hosted and freeform tools are rewritten (see
+// chat_compat.go); stateful Responses-only fields are rejected up front.
 func ResponsesRequestToChatCompletionsRequest(req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
@@ -35,45 +39,38 @@ func ResponsesRequestToChatCompletionsRequest(req *dto.OpenAIResponsesRequest) (
 		return nil, err
 	}
 
-	messages, err := responsesRequestMessagesToChat(req)
+	messages, err := buildChatMessages(req)
 	if err != nil {
 		return nil, err
 	}
 
-	tools, err := responsesRequestToolsToChat(req.Tools)
-	if err != nil {
-		return nil, err
-	}
-
-	toolChoice, err := responsesRequestToolChoiceToChat(req.ToolChoice)
-	if err != nil {
-		return nil, err
-	}
-
-	responseFormat, err := responsesRequestTextToChatResponseFormat(req.Text)
-	if err != nil {
-		return nil, err
-	}
+	tools, plan := ChatToolsForRequest(req)
 
 	out := &dto.GeneralOpenAIRequest{
 		Model:                req.Model,
 		Messages:             messages,
 		Stream:               req.Stream,
-		StreamOptions:        req.StreamOptions,
-		MaxCompletionTokens:  req.MaxOutputTokens,
 		Temperature:          req.Temperature,
 		TopP:                 req.TopP,
 		TopLogProbs:          req.TopLogProbs,
-		ResponseFormat:       responseFormat,
 		Tools:                tools,
-		ToolChoice:           toolChoice,
 		User:                 req.User,
-		Store:                req.Store,
 		Metadata:             req.Metadata,
 		SafetyIdentifier:     req.SafetyIdentifier,
 		PromptCacheRetention: req.PromptCacheRetention,
 		EnableThinking:       req.EnableThinking,
 		ThinkingBudget:       req.ThinkingBudget,
+	}
+
+	if req.MaxOutputTokens != nil {
+		// Chat upstreams split on this: o-series only accept
+		// max_completion_tokens while most third-party models still expect
+		// max_tokens.
+		if chatUsesMaxCompletionTokens(req.Model) {
+			out.MaxCompletionTokens = req.MaxOutputTokens
+		} else {
+			out.MaxTokens = req.MaxOutputTokens
+		}
 	}
 
 	out.FrequencyPenalty, err = responsesRawFloat(req.FrequencyPenalty)
@@ -91,20 +88,46 @@ func ResponsesRequestToChatCompletionsRequest(req *dto.OpenAIResponsesRequest) (
 	if req.ServiceTier != "" {
 		out.ServiceTier, _ = kitutil.Marshal(req.ServiceTier)
 	}
-	if len(req.ParallelToolCalls) > 0 && kitutil.GetJsonType(req.ParallelToolCalls) == "boolean" {
-		var parallelToolCalls bool
-		if err := kitutil.Unmarshal(req.ParallelToolCalls, &parallelToolCalls); err == nil {
-			out.ParallelTooCalls = &parallelToolCalls
-		}
-	}
-	if len(req.PromptCacheKey) > 0 && kitutil.GetJsonType(req.PromptCacheKey) == "string" {
-		var promptCacheKey string
-		if err := kitutil.Unmarshal(req.PromptCacheKey, &promptCacheKey); err == nil {
-			out.PromptCacheKey = promptCacheKey
+	if len(tools) > 0 {
+		out.ToolChoice = ToolChoiceForChat(req.ToolChoice, plan)
+		if len(req.ParallelToolCalls) > 0 && kitutil.GetJsonType(req.ParallelToolCalls) == "boolean" {
+			var parallelToolCalls bool
+			if err := kitutil.Unmarshal(req.ParallelToolCalls, &parallelToolCalls); err == nil {
+				out.ParallelTooCalls = &parallelToolCalls
+			}
 		}
 	}
 
+	responseFormat, err := responsesRequestTextToChatResponseFormat(req.Text)
+	if err != nil {
+		return nil, err
+	}
+	out.ResponseFormat = responseFormat
+
+	if req.Stream != nil && *req.Stream {
+		// OpenAI-compatible upstreams only emit usage in the SSE stream when
+		// asked; without it token counts, cache hits and cost are all zero.
+		streamOptions := req.StreamOptions
+		if streamOptions == nil {
+			streamOptions = &dto.StreamOptions{}
+		}
+		streamOptions.IncludeUsage = true
+		out.StreamOptions = streamOptions
+	} else {
+		out.StreamOptions = req.StreamOptions
+	}
+
 	return out, nil
+}
+
+// chatUsesMaxCompletionTokens mirrors the model families that reject the legacy
+// max_tokens parameter.
+func chatUsesMaxCompletionTokens(model string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	if len(normalized) < 2 || normalized[0] != 'o' || normalized[1] < '0' || normalized[1] > '9' {
+		return false
+	}
+	return true
 }
 
 func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
@@ -129,240 +152,6 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 
 func ValidateRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
 	return validateResponsesRequestChatUnsupportedFields(req)
-}
-
-func responsesRequestMessagesToChat(req *dto.OpenAIResponsesRequest) ([]dto.Message, error) {
-	messages := make([]dto.Message, 0)
-	if rawJSONPresent(req.Instructions) {
-		instructions, err := responsesJSONString(req.Instructions)
-		if err != nil {
-			return nil, fmt.Errorf("invalid instructions: %w", err)
-		}
-		if strings.TrimSpace(instructions) != "" {
-			messages = append(messages, dto.Message{Role: "system", Content: instructions})
-		}
-	}
-
-	if !rawJSONPresent(req.Input) {
-		return messages, nil
-	}
-
-	switch kitutil.GetJsonType(req.Input) {
-	case "string":
-		input, err := responsesJSONString(req.Input)
-		if err != nil {
-			return nil, fmt.Errorf("invalid input string: %w", err)
-		}
-		messages = append(messages, dto.Message{Role: "user", Content: input})
-		return messages, nil
-	case "array":
-		var items []map[string]any
-		if err := kitutil.Unmarshal(req.Input, &items); err != nil {
-			return nil, fmt.Errorf("invalid input array: %w", err)
-		}
-		for _, item := range items {
-			nextMessages, err := responsesInputItemToChatMessages(item, messages)
-			if err != nil {
-				return nil, err
-			}
-			messages = nextMessages
-		}
-		return messages, nil
-	default:
-		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input))
-	}
-}
-
-func responsesInputItemToChatMessages(item map[string]any, messages []dto.Message) ([]dto.Message, error) {
-	itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
-	switch itemType {
-	case responsesInputTypeFunctionCall:
-		toolCall, err := responsesFunctionCallItemToChatToolCall(item)
-		if err != nil {
-			return nil, err
-		}
-		return appendToolCallToLastAssistant(messages, toolCall), nil
-	case responsesInputTypeCustomToolCall:
-		toolCall, err := responsesCustomToolCallItemToChatToolCall(item)
-		if err != nil {
-			return nil, err
-		}
-		return appendToolCallToLastAssistant(messages, toolCall), nil
-	case responsesInputTypeFunctionCallOutput:
-		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
-		content := responseToolOutputToChatContent(item["output"])
-		return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), nil
-	}
-
-	role := strings.TrimSpace(kitutil.Interface2String(item["role"]))
-	if role == "" {
-		role = "user"
-	}
-	content, err := responsesInputContentToChatContent(item["content"])
-	if err != nil {
-		return nil, err
-	}
-	return append(messages, dto.Message{Role: role, Content: content}), nil
-}
-
-func responsesInputContentToChatContent(content any) (any, error) {
-	if content == nil {
-		return "", nil
-	}
-
-	switch value := content.(type) {
-	case string:
-		return value, nil
-	case []any:
-		return responsesContentPartsToChatContent(value)
-	case []map[string]any:
-		parts := make([]any, 0, len(value))
-		for _, part := range value {
-			parts = append(parts, part)
-		}
-		return responsesContentPartsToChatContent(parts)
-	default:
-		return content, nil
-	}
-}
-
-func responsesContentPartsToChatContent(parts []any) (any, error) {
-	chatParts := make([]any, 0, len(parts))
-	var textOnly strings.Builder
-	onlyText := true
-
-	for _, rawPart := range parts {
-		part, ok := rawPart.(map[string]any)
-		if !ok {
-			onlyText = false
-			chatParts = append(chatParts, rawPart)
-			continue
-		}
-
-		partType := strings.TrimSpace(kitutil.Interface2String(part["type"]))
-		switch partType {
-		case "input_text", "output_text", "text":
-			text := kitutil.Interface2String(part["text"])
-			textOnly.WriteString(text)
-			chatParts = append(chatParts, map[string]any{
-				"type": dto.ContentTypeText,
-				"text": text,
-			})
-		case "input_image":
-			onlyText = false
-			chatParts = append(chatParts, map[string]any{
-				"type":      dto.ContentTypeImageURL,
-				"image_url": responsesImagePartToChatImageURL(part),
-			})
-		case "input_file":
-			onlyText = false
-			chatParts = append(chatParts, map[string]any{
-				"type": dto.ContentTypeFile,
-				"file": responsesFilePartToChatFile(part),
-			})
-		case "input_audio":
-			onlyText = false
-			chatParts = append(chatParts, map[string]any{
-				"type":        dto.ContentTypeInputAudio,
-				"input_audio": responsesPartPayload(part, "input_audio"),
-			})
-		case "input_video":
-			onlyText = false
-			chatParts = append(chatParts, map[string]any{
-				"type":      dto.ContentTypeVideoUrl,
-				"video_url": responsesVideoPartToChatVideoURL(part),
-			})
-		default:
-			onlyText = false
-			chatParts = append(chatParts, part)
-		}
-	}
-
-	if onlyText {
-		return textOnly.String(), nil
-	}
-	return chatParts, nil
-}
-
-func responsesFunctionCallItemToChatToolCall(item map[string]any) (dto.ToolCallRequest, error) {
-	name := strings.TrimSpace(kitutil.Interface2String(item["name"]))
-	if name == "" {
-		return dto.ToolCallRequest{}, errors.New("function_call item is missing name")
-	}
-	return dto.ToolCallRequest{
-		ID:   responsesCallID(item),
-		Type: "function",
-		Function: dto.FunctionRequest{
-			Name:      name,
-			Arguments: responsesArgumentsString(item["arguments"]),
-		},
-	}, nil
-}
-
-func responsesCustomToolCallItemToChatToolCall(item map[string]any) (dto.ToolCallRequest, error) {
-	raw, err := kitutil.Marshal(item)
-	if err != nil {
-		return dto.ToolCallRequest{}, err
-	}
-	return dto.ToolCallRequest{
-		ID:     responsesCallID(item),
-		Type:   dto.CustomType,
-		Custom: raw,
-		Function: dto.FunctionRequest{
-			Name:      strings.TrimSpace(kitutil.Interface2String(item["name"])),
-			Arguments: responsesArgumentsString(item["input"]),
-		},
-	}, nil
-}
-
-func appendToolCallToLastAssistant(messages []dto.Message, toolCall dto.ToolCallRequest) []dto.Message {
-	if len(messages) == 0 || messages[len(messages)-1].Role != "assistant" {
-		messages = append(messages, dto.Message{Role: "assistant"})
-	}
-
-	idx := len(messages) - 1
-	toolCalls := messages[idx].ParseToolCalls()
-	toolCalls = append(toolCalls, toolCall)
-	toolCallsRaw, _ := kitutil.Marshal(toolCalls)
-	messages[idx].ToolCalls = toolCallsRaw
-	return messages
-}
-
-func responsesRequestToolsToChat(raw json.RawMessage) ([]dto.ToolCallRequest, error) {
-	if !rawJSONPresent(raw) {
-		return nil, nil
-	}
-
-	var tools []map[string]any
-	if err := kitutil.Unmarshal(raw, &tools); err != nil {
-		return nil, fmt.Errorf("invalid tools: %w", err)
-	}
-
-	out := make([]dto.ToolCallRequest, 0, len(tools))
-	for _, tool := range tools {
-		toolType := strings.TrimSpace(kitutil.Interface2String(tool["type"]))
-		if toolType == "function" {
-			out = append(out, dto.ToolCallRequest{
-				Type: "function",
-				Function: dto.FunctionRequest{
-					Name:        strings.TrimSpace(kitutil.Interface2String(tool["name"])),
-					Description: kitutil.Interface2String(tool["description"]),
-					Parameters:  tool["parameters"],
-				},
-			})
-			continue
-		}
-
-		rawTool, err := kitutil.Marshal(tool)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, dto.ToolCallRequest{
-			Type:   toolType,
-			Custom: rawTool,
-		})
-	}
-	return out, nil
 }
 
 func responsesRequestToolChoiceToChat(raw json.RawMessage) (any, error) {
@@ -534,6 +323,10 @@ func responseToolOutputToChatContent(value any) any {
 		}
 		return string(raw)
 	}
+}
+
+func toolOutputContent(value any) any {
+	return responseToolOutputToChatContent(value)
 }
 
 func responsesRawFloat(raw json.RawMessage) (*float64, error) {

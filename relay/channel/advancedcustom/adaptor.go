@@ -132,6 +132,10 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 		if !ok {
 			return nil, fmt.Errorf("expected OpenAI chat completions request, got %T", result.Value)
 		}
+		// The response direction has to rebuild Codex's custom_tool_call /
+		// tool_search_call items, which the chat upstream reports as ordinary
+		// function calls. Hand it the mapping used to rewrite the request.
+		c.Set(relayconvert.ResponsesChatToolPlanContextKey, relayconvert.BuildResponsesChatToolPlan(&request))
 		return a.convertOpenAICompatibleRequest(c, info, chatRequest)
 	case relayconvert.ConverterOpenAIResponsesToGemini:
 		result, err := service.ConvertRequestByID(c, info, converter, request)

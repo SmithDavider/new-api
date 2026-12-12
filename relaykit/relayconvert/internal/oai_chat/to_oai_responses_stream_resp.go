@@ -1,12 +1,14 @@
 package oaichat
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 )
 
 type ChatToResponsesStreamEvent struct {
@@ -20,6 +22,7 @@ type ChatToResponsesStreamState struct {
 	Created int64
 	Usage   *dto.Usage
 
+	plan              convmeta.ResponsesChatToolPlan
 	status            string
 	incompleteDetails *dto.IncompleteDetails
 	sentCreated       bool
@@ -42,6 +45,7 @@ type chatToResponsesStreamTool struct {
 	OutputIndex int
 	ID          string
 	Name        string
+	Kind        string
 	Arguments   strings.Builder
 	Done        bool
 }
@@ -52,11 +56,16 @@ type chatToResponsesOutputRef struct {
 }
 
 func NewChatToResponsesStreamState(id string, model string) *ChatToResponsesStreamState {
+	return NewChatToResponsesStreamStateWithToolPlan(id, model, convmeta.ResponsesChatToolPlan{})
+}
+
+func NewChatToResponsesStreamStateWithToolPlan(id string, model string, plan convmeta.ResponsesChatToolPlan) *ChatToResponsesStreamState {
 	return &ChatToResponsesStreamState{
 		ID:              id,
 		Model:           model,
 		Created:         time.Now().Unix(),
 		Usage:           &dto.Usage{},
+		plan:            plan,
 		status:          "completed",
 		textOutputIndex: -1,
 		reasoningIndex:  -1,
@@ -176,7 +185,7 @@ func (s *ChatToResponsesStreamState) appendReasoningDelta(delta string) []ChatTo
 				Type:    responsesOutputTypeReasoning,
 				ID:      s.reasoningID(),
 				Status:  "in_progress",
-				Content: []dto.ResponsesOutputContent{},
+				Summary: []dto.ResponsesOutputContent{},
 			},
 		}))
 	}
@@ -199,28 +208,37 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 	tool := s.toolsByIndex[chatIndex]
 	events := make([]ChatToResponsesStreamEvent, 0, 2)
 	if tool == nil {
+		name := strings.TrimSpace(toolCall.Function.Name)
 		tool = &chatToResponsesStreamTool{
 			ChatIndex:   chatIndex,
 			OutputIndex: s.nextIndex("tool", chatIndex),
 			ID:          strings.TrimSpace(toolCall.ID),
-			Name:        strings.TrimSpace(toolCall.Function.Name),
+			Name:        name,
+			Kind:        s.chatToolKind(name),
 		}
 		if tool.ID == "" {
 			tool.ID = fmt.Sprintf("%s_call_%d", s.ID, chatIndex)
 		}
 		s.toolsByIndex[chatIndex] = tool
+		item := &dto.ResponsesOutput{ID: tool.ID, Status: "in_progress", CallId: tool.ID}
+		switch tool.Kind {
+		case responsesOutputTypeCustomToolCall:
+			item.Type = responsesOutputTypeCustomToolCall
+			item.Name = s.plan.OriginalName(tool.Name)
+		case responsesOutputTypeToolSearchCall:
+			item.Type = responsesOutputTypeToolSearchCall
+			item.Execution = "client"
+			item.Arguments = json.RawMessage(`{}`)
+		default:
+			item.Type = responsesOutputTypeFunctionCall
+			item.Name = s.plan.OriginalName(tool.Name)
+			item.Arguments = json.RawMessage(`""`)
+		}
 		events = append(events, responsesStreamEvent(responsesEventOutputItemAdded, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemAdded,
 			OutputIndex: intPtr(tool.OutputIndex),
 			ItemID:      tool.ID,
-			Item: &dto.ResponsesOutput{
-				Type:      responsesOutputTypeFunctionCall,
-				ID:        tool.ID,
-				Status:    "in_progress",
-				CallId:    tool.ID,
-				Name:      tool.Name,
-				Arguments: []byte(`""`),
-			},
+			Item:        item,
 		}))
 	}
 	if strings.TrimSpace(toolCall.ID) != "" {
@@ -231,14 +249,30 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 	}
 	if toolCall.Function.Arguments != "" {
 		tool.Arguments.WriteString(toolCall.Function.Arguments)
-		events = append(events, responsesStreamEvent(responsesEventFunctionArgsDelta, dto.ResponsesStreamResponse{
-			Type:        responsesEventFunctionArgsDelta,
-			OutputIndex: intPtr(tool.OutputIndex),
-			ItemID:      tool.ID,
-			Delta:       toolCall.Function.Arguments,
-		}))
+		// Freeform custom tools stream their input through a dedicated event
+		// pair; chat arguments arrive as a JSON envelope, so the payload is
+		// unwrapped once at completion instead of forwarding raw deltas.
+		if tool.Kind != responsesOutputTypeCustomToolCall {
+			events = append(events, responsesStreamEvent(responsesEventFunctionArgsDelta, dto.ResponsesStreamResponse{
+				Type:        responsesEventFunctionArgsDelta,
+				OutputIndex: intPtr(tool.OutputIndex),
+				ItemID:      tool.ID,
+				Delta:       toolCall.Function.Arguments,
+			}))
+		}
 	}
 	return events, nil
+}
+
+// chatToolKind resolves which Responses item a chat function stands for.
+func (s *ChatToResponsesStreamState) chatToolKind(chatName string) string {
+	if _, ok := s.plan.IsCustom(chatName); ok {
+		return responsesOutputTypeCustomToolCall
+	}
+	if s.plan.IsToolSearch(chatName) {
+		return responsesOutputTypeToolSearchCall
+	}
+	return responsesOutputTypeFunctionCall
 }
 
 func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEvent {
@@ -246,11 +280,12 @@ func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEv
 	status := s.outputStatus()
 	if s.textStarted && !s.textDone {
 		s.textDone = true
-		events = append(events, responsesStreamEvent("response.output_text.done", dto.ResponsesStreamResponse{
-			Type:         "response.output_text.done",
+		events = append(events, responsesStreamEvent(responsesEventOutputTextDone, dto.ResponsesStreamResponse{
+			Type:         responsesEventOutputTextDone,
 			OutputIndex:  intPtr(s.textOutputIndex),
 			ContentIndex: intPtr(0),
 			ItemID:       s.messageID(),
+			Text:         s.text.String(),
 		}))
 		events = append(events, responsesStreamEvent(responsesEventOutputItemDone, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemDone,
@@ -281,11 +316,30 @@ func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEv
 			continue
 		}
 		tool.Done = true
-		events = append(events, responsesStreamEvent(responsesEventFunctionArgsDone, dto.ResponsesStreamResponse{
-			Type:        responsesEventFunctionArgsDone,
-			OutputIndex: intPtr(tool.OutputIndex),
-			ItemID:      tool.ID,
-		}))
+		if tool.Kind == responsesOutputTypeCustomToolCall {
+			input := customToolInputFromChatArguments(tool.Arguments.String())
+			if input != "" {
+				events = append(events, responsesStreamEvent(responsesEventCustomInputDelta, dto.ResponsesStreamResponse{
+					Type:        responsesEventCustomInputDelta,
+					OutputIndex: intPtr(tool.OutputIndex),
+					ItemID:      tool.ID,
+					Delta:       input,
+				}))
+			}
+			events = append(events, responsesStreamEvent(responsesEventCustomInputDone, dto.ResponsesStreamResponse{
+				Type:        responsesEventCustomInputDone,
+				OutputIndex: intPtr(tool.OutputIndex),
+				ItemID:      tool.ID,
+				Input:       input,
+			}))
+		} else {
+			events = append(events, responsesStreamEvent(responsesEventFunctionArgsDone, dto.ResponsesStreamResponse{
+				Type:        responsesEventFunctionArgsDone,
+				OutputIndex: intPtr(tool.OutputIndex),
+				ItemID:      tool.ID,
+				Arguments:   tool.Arguments.String(),
+			}))
+		}
 		events = append(events, responsesStreamEvent(responsesEventOutputItemDone, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemDone,
 			OutputIndex: intPtr(tool.OutputIndex),
@@ -396,22 +450,37 @@ func (s *ChatToResponsesStreamState) reasoningOutput(status string) *dto.Respons
 		Type:   responsesOutputTypeReasoning,
 		ID:     s.reasoningID(),
 		Status: status,
-		Content: []dto.ResponsesOutputContent{
+		Summary: []dto.ResponsesOutputContent{
 			{
 				Type: "summary_text",
 				Text: s.reasoning.String(),
 			},
 		},
+		ReasoningContent: s.reasoning.String(),
 	}
 }
 
 func (s *ChatToResponsesStreamState) toolOutput(tool *chatToResponsesStreamTool, status string) *dto.ResponsesOutput {
-	return &dto.ResponsesOutput{
-		Type:      responsesOutputTypeFunctionCall,
-		ID:        tool.ID,
-		Status:    status,
-		CallId:    tool.ID,
-		Name:      tool.Name,
-		Arguments: chatArgumentsRawMessage(tool.Arguments.String()),
+	output := &dto.ResponsesOutput{
+		ID:               tool.ID,
+		Status:           status,
+		CallId:           tool.ID,
+		ReasoningContent: s.reasoning.String(),
 	}
+	arguments := tool.Arguments.String()
+	switch tool.Kind {
+	case responsesOutputTypeCustomToolCall:
+		output.Type = responsesOutputTypeCustomToolCall
+		output.Name = s.plan.OriginalName(tool.Name)
+		output.Input = customToolInputFromChatArguments(arguments)
+	case responsesOutputTypeToolSearchCall:
+		output.Type = responsesOutputTypeToolSearchCall
+		output.Execution = "client"
+		output.Arguments = chatArgumentsObject(arguments)
+	default:
+		output.Type = responsesOutputTypeFunctionCall
+		output.Name = s.plan.OriginalName(tool.Name)
+		output.Arguments = chatArgumentsRawMessage(arguments)
+	}
+	return output
 }

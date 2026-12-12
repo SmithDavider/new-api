@@ -45,14 +45,19 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 	assert.Same(t, &stream, got.Stream)
 	require.NotNil(t, got.StreamOptions)
 	assert.True(t, got.StreamOptions.IncludeUsage)
-	assert.Equal(t, maxOutputTokens, lo.FromPtr(got.MaxCompletionTokens))
+	assert.Equal(t, maxOutputTokens, lo.FromPtr(got.MaxTokens))
+	assert.Nil(t, got.MaxCompletionTokens)
 	assert.Equal(t, 0.0, lo.FromPtr(got.Temperature))
 	assert.Equal(t, 0.9, lo.FromPtr(got.TopP))
-	assert.True(t, lo.FromPtr(got.ParallelTooCalls))
-	assert.Equal(t, "cache-key", got.PromptCacheKey)
+	// Without tools the field is dropped: strict gateways reject
+	// parallel_tool_calls when the tools array is missing.
+	assert.Nil(t, got.ParallelTooCalls)
+	// Chat-only upstreams get neither the Responses state flag nor a cache
+	// hint that may not be understood; both stay opt-in via channel overrides.
+	assert.Empty(t, got.PromptCacheKey)
+	assert.Nil(t, got.Store)
 	assert.Equal(t, "medium", got.ReasoningEffort)
 	assert.Equal(t, `"user-1"`, string(got.User))
-	assert.Equal(t, `false`, string(got.Store))
 	assert.Equal(t, "abc", gjson.GetBytes(got.Metadata, "trace").String())
 }
 
@@ -232,7 +237,7 @@ func TestResponsesRequestToChatCompletionsRequestToolsToolChoiceAndTextFormat(t 
 	assert.True(t, gjson.GetBytes(got.ResponseFormat.JsonSchema, "strict").Bool())
 }
 
-func TestResponsesRequestToChatCompletionsRequestCustomToolCallPreservesRawShape(t *testing.T) {
+func TestResponsesRequestToChatCompletionsRequestCustomToolCallUsesFunctionEnvelope(t *testing.T) {
 	got, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
@@ -249,12 +254,11 @@ func TestResponsesRequestToChatCompletionsRequestCustomToolCallPreservesRawShape
 	require.Len(t, got.Messages, 1)
 	toolCalls := got.Messages[0].ParseToolCalls()
 	require.Len(t, toolCalls, 1)
-	assert.Equal(t, dto.CustomType, toolCalls[0].Type)
+	assert.Equal(t, "function", toolCalls[0].Type)
 	assert.Equal(t, "call_custom", toolCalls[0].ID)
 	assert.Equal(t, "apply_patch", toolCalls[0].Function.Name)
-	assert.Equal(t, "patch body", toolCalls[0].Function.Arguments)
-	assert.Equal(t, "custom_tool_call", gjson.GetBytes(toolCalls[0].Custom, "type").String())
-	assert.Equal(t, "patch body", gjson.GetBytes(toolCalls[0].Custom, "input").String())
+	assert.Equal(t, `{"input":"patch body"}`, toolCalls[0].Function.Arguments)
+	assert.Nil(t, toolCalls[0].Custom)
 }
 
 func TestResponsesRequestToChatCompletionsRequestRejectsStatefulFields(t *testing.T) {

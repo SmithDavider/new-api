@@ -74,6 +74,10 @@ type ResponseStreamOptions struct {
 	Model        string
 	Created      int64
 	IncludeUsage bool
+	// ToolPlan carries the Responses tool mapping recorded on the request
+	// path so chat tool calls can be restored as custom_tool_call /
+	// tool_search_call items.
+	ToolPlan convmeta.ResponsesChatToolPlan
 }
 
 type ResponseStreamState struct {
@@ -792,7 +796,7 @@ func usageFromClaudeResponse(resp *dto.ClaudeResponse) *dto.Usage {
 	return nil
 }
 
-func convertOAIChatResponseToOAIResponses(_ context.Context, _ convmeta.Meta, response any) (any, *dto.Usage, error) {
+func convertOAIChatResponseToOAIResponses(ctx context.Context, _ convmeta.Meta, response any) (any, *dto.Usage, error) {
 	chatResponse, err := asOAIChatResponse(response)
 	if err != nil {
 		return nil, nil, err
@@ -801,7 +805,7 @@ func convertOAIChatResponseToOAIResponses(_ context.Context, _ convmeta.Meta, re
 	if id == "" {
 		id = fmt.Sprintf("resp_%s", kitutil.GetUUID())
 	}
-	return ChatCompletionsResponseToResponsesResponse(chatResponse, id)
+	return ChatCompletionsResponseToResponsesResponseWithToolPlan(chatResponse, id, ResponsesChatToolPlanFromContext(ctx))
 }
 
 func convertOAIResponsesResponseToOAIChat(_ context.Context, _ convmeta.Meta, response any) (any, *dto.Usage, error) {
@@ -821,7 +825,7 @@ func newOAIChatToOAIResponsesStreamState(options ResponseStreamOptions) any {
 	if id == "" {
 		id = fmt.Sprintf("resp_%s", kitutil.GetUUID())
 	}
-	state := NewChatToResponsesStreamState(id, strings.TrimSpace(options.Model))
+	state := NewChatToResponsesStreamStateWithToolPlan(id, strings.TrimSpace(options.Model), options.ToolPlan)
 	if options.Created != 0 {
 		state.Created = options.Created
 	}

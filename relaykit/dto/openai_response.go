@@ -336,6 +336,16 @@ type ResponsesOutput struct {
 	CallId    string                   `json:"call_id,omitempty"`
 	Name      string                   `json:"name,omitempty"`
 	Arguments json.RawMessage          `json:"arguments,omitempty"`
+	// Summary carries reasoning summary parts for `type: "reasoning"` items;
+	// the Responses API puts the reasoning text here rather than in Content.
+	Summary []ResponsesOutputContent `json:"summary,omitempty"`
+	// Input carries the freeform payload of a `custom_tool_call` item.
+	Input string `json:"input,omitempty"`
+	// Execution marks client-side tool searches (`tool_search_call`).
+	Execution string `json:"execution,omitempty"`
+	// ReasoningContent is an item-level reasoning echo understood by Codex
+	// clients, so replaying a chat turn keeps the reasoning text.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 // ArgumentsString returns function call arguments in the string form expected by Chat Completions.
@@ -387,6 +397,11 @@ type ResponsesStreamResponse struct {
 	Type     string                   `json:"type"`
 	Response *OpenAIResponsesResponse `json:"response,omitempty"`
 	Delta    string                   `json:"delta,omitempty"`
+	// Text/Arguments/Input complete the payloads of the matching `.done`
+	// events (output_text, function_call_arguments, custom_tool_call_input).
+	Text      string `json:"text,omitempty"`
+	Arguments string `json:"arguments,omitempty"`
+	Input     string `json:"input,omitempty"`
 	Item     *ResponsesOutput         `json:"item,omitempty"`
 	// - response.function_call_arguments.delta
 	// - response.function_call_arguments.done

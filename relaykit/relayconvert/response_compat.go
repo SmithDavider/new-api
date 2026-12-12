@@ -1,6 +1,8 @@
 package relayconvert
 
 import (
+	"context"
+
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	claudemessages "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/claude_messages"
@@ -84,6 +86,23 @@ func ChatCompletionsResponseToResponsesResponse(resp *dto.OpenAITextResponse, id
 	return oaichat.ChatCompletionsResponseToResponsesResponse(resp, id)
 }
 
+// ChatCompletionsResponseToResponsesResponseWithToolPlan restores Codex tool
+// item types (custom_tool_call / tool_search_call) recorded during request
+// conversion.
+func ChatCompletionsResponseToResponsesResponseWithToolPlan(resp *dto.OpenAITextResponse, id string, plan convmeta.ResponsesChatToolPlan) (*dto.OpenAIResponsesResponse, *dto.Usage, error) {
+	return oaichat.ChatCompletionsResponseToResponsesResponseWithToolPlan(resp, id, plan)
+}
+
+// ResponsesChatToolPlanContextKey carries the plan from request conversion to
+// response conversion.
+const ResponsesChatToolPlanContextKey = "relayconvert.responses_chat_tool_plan"
+
+// BuildResponsesChatToolPlan mirrors the tool mapping produced when converting
+// the request, for callers that need it on the response path.
+func BuildResponsesChatToolPlan(req *dto.OpenAIResponsesRequest) convmeta.ResponsesChatToolPlan {
+	return oairesponses.BuildChatToolPlan(req)
+}
+
 func ResponsesStatusFromChatFinishReason(finishReason string) (string, *dto.IncompleteDetails) {
 	return oaichat.ResponsesStatusFromChatFinishReason(finishReason)
 }
@@ -94,6 +113,12 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 
 func NewChatToResponsesStreamState(id string, model string) *ChatToResponsesStreamState {
 	return oaichat.NewChatToResponsesStreamState(id, model)
+}
+
+// NewChatToResponsesStreamStateWithToolPlan is the tool-plan aware stream
+// state constructor used when the request was converted from Responses.
+func NewChatToResponsesStreamStateWithToolPlan(id string, model string, plan convmeta.ResponsesChatToolPlan) *ChatToResponsesStreamState {
+	return oaichat.NewChatToResponsesStreamStateWithToolPlan(id, model, plan)
 }
 
 func ChatCompletionsStreamChunkToResponsesEvents(chunk *dto.ChatCompletionsStreamResponse, state *ChatToResponsesStreamState) ([]ChatToResponsesStreamEvent, error) {
@@ -138,4 +163,17 @@ func FinalizeResponsesToChatStream(state *ResponsesToChatStreamState) []dto.Chat
 
 func NewResponsesBufferedAccumulator() *ResponsesBufferedAccumulator {
 	return oairesponses.NewResponsesBufferedAccumulator()
+}
+
+// ResponsesChatToolPlanFromContext reads the tool plan stored during request
+// conversion. Gin's Context exposes c.Set values through Value().
+func ResponsesChatToolPlanFromContext(ctx context.Context) convmeta.ResponsesChatToolPlan {
+	if ctx == nil {
+		return convmeta.ResponsesChatToolPlan{}
+	}
+	plan, ok := ctx.Value(ResponsesChatToolPlanContextKey).(convmeta.ResponsesChatToolPlan)
+	if !ok {
+		return convmeta.ResponsesChatToolPlan{}
+	}
+	return plan
 }

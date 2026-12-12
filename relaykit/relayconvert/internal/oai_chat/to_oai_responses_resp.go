@@ -1,12 +1,14 @@
 package oaichat
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -18,13 +20,18 @@ const (
 	responsesEventCompleted                = "response.completed"
 	responsesEventIncomplete               = "response.incomplete"
 	responsesEventOutputTextDelta          = "response.output_text.delta"
+	responsesEventOutputTextDone           = "response.output_text.done"
 	responsesEventOutputItemAdded          = "response.output_item.added"
 	responsesEventOutputItemDone           = "response.output_item.done"
 	responsesEventFunctionArgsDelta        = "response.function_call_arguments.delta"
 	responsesEventFunctionArgsDone         = "response.function_call_arguments.done"
+	responsesEventCustomInputDelta         = "response.custom_tool_call_input.delta"
+	responsesEventCustomInputDone          = "response.custom_tool_call_input.done"
 	responsesEventReasoningSummaryDelta    = "response.reasoning_summary_text.delta"
 	responsesEventReasoningSummaryDone     = "response.reasoning_summary_text.done"
 	responsesOutputTypeFunctionCall        = "function_call"
+	responsesOutputTypeCustomToolCall      = "custom_tool_call"
+	responsesOutputTypeToolSearchCall      = "tool_search_call"
 	responsesOutputTypeMessage             = "message"
 	responsesOutputTypeReasoning           = "reasoning"
 	responsesIncompleteReasonContentFilter = "content_filter"
@@ -32,6 +39,13 @@ const (
 )
 
 func ChatCompletionsResponseToResponsesResponse(resp *dto.OpenAITextResponse, id string) (*dto.OpenAIResponsesResponse, *dto.Usage, error) {
+	return ChatCompletionsResponseToResponsesResponseWithToolPlan(resp, id, convmeta.ResponsesChatToolPlan{})
+}
+
+// ChatCompletionsResponseToResponsesResponseWithToolPlan converts a chat
+// completion, restoring the Responses item types recorded in the request's
+// tool plan (custom_tool_call / tool_search_call instead of function_call).
+func ChatCompletionsResponseToResponsesResponseWithToolPlan(resp *dto.OpenAITextResponse, id string, plan convmeta.ResponsesChatToolPlan) (*dto.OpenAIResponsesResponse, *dto.Usage, error) {
 	if resp == nil {
 		return nil, nil, errors.New("response is nil")
 	}
@@ -77,17 +91,18 @@ func ChatCompletionsResponseToResponsesResponse(resp *dto.OpenAITextResponse, id
 			Type:   responsesOutputTypeReasoning,
 			ID:     fmt.Sprintf("%s_reasoning_0", id),
 			Status: responseOutputStatus(out),
-			Content: []dto.ResponsesOutputContent{
+			Summary: []dto.ResponsesOutputContent{
 				{
 					Type: "summary_text",
 					Text: reasoning,
 				},
 			},
+			ReasoningContent: reasoning,
 		})
 	}
 
 	for i, toolCall := range choice.Message.ParseToolCalls() {
-		toolOutput, err := chatToolCallToResponsesOutput(toolCall, id, i, responseOutputStatus(out))
+		toolOutput, err := chatToolCallToResponsesOutput(toolCall, id, i, responseOutputStatus(out), plan, choice.Message.GetReasoningContent())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -169,19 +184,43 @@ func responseStatusString(resp *dto.OpenAIResponsesResponse) string {
 	return strings.TrimSpace(status)
 }
 
-func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID string, index int, status string) (dto.ResponsesOutput, error) {
+func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID string, index int, status string, plan convmeta.ResponsesChatToolPlan, reasoning string) (dto.ResponsesOutput, error) {
 	callID := strings.TrimSpace(toolCall.ID)
 	if callID == "" {
 		callID = fmt.Sprintf("%s_call_%d", responseID, index)
 	}
+	chatName := strings.TrimSpace(toolCall.Function.Name)
+	if customName, ok := plan.IsCustom(chatName); ok {
+		return dto.ResponsesOutput{
+			Type:             responsesOutputTypeCustomToolCall,
+			ID:               callID,
+			Status:           status,
+			CallId:           callID,
+			Name:             customName,
+			Input:            customToolInputFromChatArguments(toolCall.Function.Arguments),
+			ReasoningContent: reasoning,
+		}, nil
+	}
+	if plan.IsToolSearch(chatName) {
+		return dto.ResponsesOutput{
+			Type:             responsesOutputTypeToolSearchCall,
+			ID:               callID,
+			Status:           status,
+			CallId:           callID,
+			Execution:        "client",
+			Arguments:        chatArgumentsObject(toolCall.Function.Arguments),
+			ReasoningContent: reasoning,
+		}, nil
+	}
 	if toolCall.Type == "" || toolCall.Type == "function" {
 		return dto.ResponsesOutput{
-			Type:      responsesOutputTypeFunctionCall,
-			ID:        callID,
-			Status:    status,
-			CallId:    callID,
-			Name:      toolCall.Function.Name,
-			Arguments: chatArgumentsRawMessage(toolCall.Function.Arguments),
+			Type:             responsesOutputTypeFunctionCall,
+			ID:               callID,
+			Status:           status,
+			CallId:           callID,
+			Name:             plan.OriginalName(chatName),
+			Arguments:        chatArgumentsRawMessage(toolCall.Function.Arguments),
+			ReasoningContent: reasoning,
 		}, nil
 	}
 	return dto.ResponsesOutput{
@@ -191,6 +230,41 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 		CallId:    callID,
 		Arguments: toolCall.Custom,
 	}, nil
+}
+
+// customToolInputFromChatArguments unwraps the `{"input": "..."}` envelope the
+// chat tool wrapper uses back into the freeform payload Codex expects.
+func customToolInputFromChatArguments(arguments string) string {
+	trimmed := strings.TrimSpace(arguments)
+	if trimmed == "" {
+		return ""
+	}
+	var payload map[string]any
+	if err := kitutil.Unmarshal([]byte(trimmed), &payload); err == nil {
+		if input, ok := payload["input"].(string); ok {
+			return input
+		}
+		return arguments
+	}
+	return arguments
+}
+
+// chatArgumentsObject turns chat tool arguments into the JSON object shape
+// tool_search_call uses.
+func chatArgumentsObject(arguments string) json.RawMessage {
+	trimmed := strings.TrimSpace(arguments)
+	if trimmed == "" {
+		return json.RawMessage(`{}`)
+	}
+	var payload map[string]any
+	if err := kitutil.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return json.RawMessage(`{}`)
+	}
+	encoded, err := kitutil.Marshal(payload)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return encoded
 }
 
 func chatArgumentsRawMessage(arguments string) []byte {

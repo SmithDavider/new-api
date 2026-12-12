@@ -27,15 +27,17 @@
       "id": "chatcmpl-fixed_reasoning_0",
       "status": "completed",
       "role": "",
-      "content": [
+      "content": null,
+      "quality": "",
+      "size": "",
+      "summary": [
         {
           "type": "summary_text",
           "text": "Deep thought.",
           "annotations": null
         }
       ],
-      "quality": "",
-      "size": ""
+      "reasoning_content": "Deep thought."
     },
     {
       "type": "function_call",
@@ -47,7 +49,8 @@
       "size": "",
       "call_id": "call_abc",
       "name": "get_weather",
-      "arguments": "{\"city\":\"Paris\"}"
+      "arguments": "{\"city\":\"Paris\"}",
+      "reasoning_content": "Deep thought."
     }
   ],
   "parallel_tool_calls": false,
