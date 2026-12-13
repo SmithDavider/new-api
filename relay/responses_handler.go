@@ -12,6 +12,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -70,6 +71,12 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+
+	// Strict Responses gateways validate tool payload shapes. Codex can emit
+	// objects where the protocol requires strings (or an array of content
+	// parts); normalise them so native pass-through channels do not reject the
+	// whole request with "input[n].output must be string/array".
+	relayconvert.NormalizeResponsesToolFields(request)
 
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {
