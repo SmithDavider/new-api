@@ -8,6 +8,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
@@ -17,7 +19,12 @@ func buildPassThroughRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (i
 	if err != nil {
 		return nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	if info == nil || len(info.ParamOverride) == 0 {
+	if info == nil {
+		return common.NewReplayableBodyReader(storage), nil, nil
+	}
+
+	normalizeResponses := info.RelayMode == relayconstant.RelayModeResponses
+	if len(info.ParamOverride) == 0 && !normalizeResponses {
 		return common.NewReplayableBodyReader(storage), nil, nil
 	}
 
@@ -30,11 +37,25 @@ func buildPassThroughRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (i
 		return common.NewReplayableBodyReader(storage), nil, nil
 	}
 
-	overriddenBody, err := relaycommon.ApplyParamOverrideWithRelayInfo(rawBody, info)
-	if err != nil {
-		return nil, nil, newAPIErrorFromParamOverride(err)
+	// Pass-through channels keep the client body verbatim, but strict Responses
+	// gateways reject tool payloads (input[n].output / arguments) when they are
+	// objects instead of strings or content-part arrays. Normalise those shapes
+	// even on this path; the rewrite only serialises values and keeps the data.
+	if normalizeResponses {
+		if normalizedBody, changed := relayconvert.NormalizeResponsesBody(rawBody); changed {
+			rawBody = normalizedBody
+		}
 	}
-	body, closer, err := relaycommon.NewOutboundJSONBody(overriddenBody)
+
+	if len(info.ParamOverride) > 0 {
+		overriddenBody, err := relaycommon.ApplyParamOverrideWithRelayInfo(rawBody, info)
+		if err != nil {
+			return nil, nil, newAPIErrorFromParamOverride(err)
+		}
+		rawBody = overriddenBody
+	}
+
+	body, closer, err := relaycommon.NewOutboundJSONBody(rawBody)
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}

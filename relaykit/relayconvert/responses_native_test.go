@@ -50,3 +50,35 @@ func TestNormalizeResponsesToolFieldsLeavesValidInputAlone(t *testing.T) {
 	assert.False(t, NormalizeResponsesToolFields(req))
 	assert.JSONEq(t, string(raw), string(req.Input))
 }
+
+func TestNormalizeResponsesToolFieldsUnknownItemType(t *testing.T) {
+	raw := json.RawMessage(`[{"type":"local_shell_call_output","call_id":"c1","output":{"stdout":"a"}}]`)
+	req := &dto.OpenAIResponsesRequest{Model: "m", Input: raw}
+	require.True(t, NormalizeResponsesToolFields(req))
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal(req.Input, &items))
+	assert.Equal(t, `{"stdout":"a"}`, items[0]["output"])
+}
+
+func TestNormalizeResponsesToolFieldsFixesImagePartPayload(t *testing.T) {
+	raw := json.RawMessage(`[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_image","image_url":{"url":"https://x/y.png","detail":"high"}}]}]`)
+	req := &dto.OpenAIResponsesRequest{Model: "m", Input: raw}
+	require.True(t, NormalizeResponsesToolFields(req))
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal(req.Input, &items))
+	parts := items[0]["output"].([]any)
+	part := parts[0].(map[string]any)
+	assert.Equal(t, "https://x/y.png", part["image_url"])
+	assert.Equal(t, "high", part["detail"])
+}
+
+func TestNormalizeResponsesBody(t *testing.T) {
+	raw := []byte(`{"model":"m","stream":true,"input":[{"type":"mcp_call","call_id":"c1","output":{"a":1}}]}`)
+	out, changed := NormalizeResponsesBody(raw)
+	require.True(t, changed)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(out, &body))
+	item := body["input"].([]any)[0].(map[string]any)
+	assert.Equal(t, `{"a":1}`, item["output"])
+	assert.Equal(t, true, body["stream"])
+}
