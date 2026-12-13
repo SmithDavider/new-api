@@ -18,6 +18,7 @@
   - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261213-2248`；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
   - 线上验证：8443 状态接口返回 200，443 仅放行 `/new-api/v1/`（受保护接口返回 401 属预期），Codex 的 `/v1/responses` 流式请求持续返回 200。
+  - 原生 Responses 图片流式转发已验证：经 443 入口携带 `input_image`，模型正确识别测试图中的 `CODEX 7319` 文字、几何形状及布局，SSE 正常完成并返回 200。
 - 待办：
   - 观察 Codex 长会话、工具调用、namespace/custom/tool_search、图片及推理回放等边界场景；
   - 如需继续扩展，再评估 Claude/Gemini 同类兼容及原生入口 namespace 展开；
