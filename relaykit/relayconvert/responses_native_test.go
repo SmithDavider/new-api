@@ -30,18 +30,12 @@ func TestNormalizeResponsesToolFields(t *testing.T) {
 
 	var items []map[string]any
 	require.NoError(t, json.Unmarshal(req.Input, &items))
+	require.Len(t, items, 6)
 	assert.Equal(t, `{"cmd":"ls"}`, items[1]["arguments"])
 	assert.Equal(t, `{"stdout":"a"}`, items[2]["output"])
 	assert.Equal(t, "", items[3]["output"])
 	assert.Equal(t, `{"patch":"x"}`, items[4]["input"])
-
-	parts, ok := items[5]["output"].([]any)
-	require.True(t, ok)
-	require.Len(t, parts, 2)
-	second, ok := parts[1].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "input_text", second["type"])
-	assert.Contains(t, second["text"], "weird")
+	assert.Equal(t, "ok\n{\"weird\":true}", items[5]["output"])
 }
 
 func TestNormalizeResponsesToolFieldsLeavesValidInputAlone(t *testing.T) {
@@ -60,14 +54,22 @@ func TestNormalizeResponsesToolFieldsUnknownItemType(t *testing.T) {
 	assert.Equal(t, `{"stdout":"a"}`, items[0]["output"])
 }
 
-func TestNormalizeResponsesToolFieldsFixesImagePartPayload(t *testing.T) {
+func TestNormalizeResponsesToolFieldsHoistsImage(t *testing.T) {
 	raw := json.RawMessage(`[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_image","image_url":{"url":"https://x/y.png","detail":"high"}}]}]`)
 	req := &dto.OpenAIResponsesRequest{Model: "m", Input: raw}
 	require.True(t, NormalizeResponsesToolFields(req))
+
 	var items []map[string]any
 	require.NoError(t, json.Unmarshal(req.Input, &items))
-	parts := items[0]["output"].([]any)
-	part := parts[0].(map[string]any)
+	require.Len(t, items, 2)
+	assert.Equal(t, responsesToolMediaMarker, items[0]["output"])
+
+	require.Equal(t, "message", items[1]["type"])
+	assert.Equal(t, "user", items[1]["role"])
+	content := items[1]["content"].([]any)
+	require.Len(t, content, 2)
+	part := content[1].(map[string]any)
+	assert.Equal(t, "input_image", part["type"])
 	assert.Equal(t, "https://x/y.png", part["image_url"])
 	assert.Equal(t, "high", part["detail"])
 }
@@ -81,4 +83,25 @@ func TestNormalizeResponsesBody(t *testing.T) {
 	item := body["input"].([]any)[0].(map[string]any)
 	assert.Equal(t, `{"a":1}`, item["output"])
 	assert.Equal(t, true, body["stream"])
+}
+
+func TestNormalizeResponsesToolFieldsRewritesToolSearch(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"type":"tool_search_call","call_id":"c1","arguments":{"query":"browser"}},
+		{"type":"tool_search_output","call_id":"c1","output":{"tools":["a"]}}
+	]`)
+	req := &dto.OpenAIResponsesRequest{Model: "m", Input: raw}
+	require.True(t, NormalizeResponsesToolFields(req))
+
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal(req.Input, &items))
+	require.Len(t, items, 2)
+	assert.Equal(t, "function_call", items[0]["type"])
+	assert.Equal(t, "tool_search", items[0]["name"])
+	assert.Equal(t, `{"query":"browser"}`, items[0]["arguments"])
+	assert.Equal(t, "function_call_output", items[1]["type"])
+	assert.Equal(t, `{"tools":["a"]}`, items[1]["output"])
+
+	// A second pass must be a no-op.
+	assert.False(t, NormalizeResponsesToolFields(req))
 }
