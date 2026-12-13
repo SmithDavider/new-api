@@ -341,6 +341,9 @@ type ResponsesOutput struct {
 	Summary []ResponsesOutputContent `json:"summary,omitempty"`
 	// Input carries the freeform payload of a `custom_tool_call` item.
 	Input string `json:"input,omitempty"`
+	// Namespace restores Codex's namespace qualifier for tools declared inside
+	// a `{"type":"namespace"}` container.
+	Namespace string `json:"namespace,omitempty"`
 	// Execution marks client-side tool searches (`tool_search_call`).
 	Execution string `json:"execution,omitempty"`
 	// ReasoningContent is an item-level reasoning echo understood by Codex

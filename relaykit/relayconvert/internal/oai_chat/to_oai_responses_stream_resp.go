@@ -221,17 +221,17 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 		}
 		s.toolsByIndex[chatIndex] = tool
 		item := &dto.ResponsesOutput{ID: tool.ID, Status: "in_progress", CallId: tool.ID}
+		item.Name, item.Namespace = s.plan.ToolNameAndNamespace(tool.Name)
 		switch tool.Kind {
 		case responsesOutputTypeCustomToolCall:
 			item.Type = responsesOutputTypeCustomToolCall
-			item.Name = s.plan.OriginalName(tool.Name)
 		case responsesOutputTypeToolSearchCall:
 			item.Type = responsesOutputTypeToolSearchCall
+			item.Name = ""
 			item.Execution = "client"
 			item.Arguments = json.RawMessage(`{}`)
 		default:
 			item.Type = responsesOutputTypeFunctionCall
-			item.Name = s.plan.OriginalName(tool.Name)
 			item.Arguments = json.RawMessage(`""`)
 		}
 		events = append(events, responsesStreamEvent(responsesEventOutputItemAdded, dto.ResponsesStreamResponse{
@@ -468,18 +468,19 @@ func (s *ChatToResponsesStreamState) toolOutput(tool *chatToResponsesStreamTool,
 		ReasoningContent: s.reasoning.String(),
 	}
 	arguments := tool.Arguments.String()
+	output.Name, output.Namespace = s.plan.ToolNameAndNamespace(tool.Name)
 	switch tool.Kind {
 	case responsesOutputTypeCustomToolCall:
 		output.Type = responsesOutputTypeCustomToolCall
-		output.Name = s.plan.OriginalName(tool.Name)
 		output.Input = customToolInputFromChatArguments(arguments)
 	case responsesOutputTypeToolSearchCall:
 		output.Type = responsesOutputTypeToolSearchCall
+		output.Name = ""
+		output.Namespace = ""
 		output.Execution = "client"
 		output.Arguments = chatArgumentsObject(arguments)
 	default:
 		output.Type = responsesOutputTypeFunctionCall
-		output.Name = s.plan.OriginalName(tool.Name)
 		output.Arguments = chatArgumentsRawMessage(arguments)
 	}
 	return output

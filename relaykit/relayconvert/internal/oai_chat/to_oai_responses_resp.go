@@ -190,13 +190,23 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 		callID = fmt.Sprintf("%s_call_%d", responseID, index)
 	}
 	chatName := strings.TrimSpace(toolCall.Function.Name)
+	name := plan.OriginalName(chatName)
+	namespace := ""
+	if entry, ok := plan.Namespaced(chatName); ok {
+		name = entry.Name
+		namespace = entry.Namespace
+	}
 	if customName, ok := plan.IsCustom(chatName); ok {
+		if name == "" {
+			name = customName
+		}
 		return dto.ResponsesOutput{
 			Type:             responsesOutputTypeCustomToolCall,
 			ID:               callID,
 			Status:           status,
 			CallId:           callID,
-			Name:             customName,
+			Name:             name,
+			Namespace:        namespace,
 			Input:            customToolInputFromChatArguments(toolCall.Function.Arguments),
 			ReasoningContent: reasoning,
 		}, nil
@@ -218,7 +228,8 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 			ID:               callID,
 			Status:           status,
 			CallId:           callID,
-			Name:             plan.OriginalName(chatName),
+			Name:             name,
+			Namespace:        namespace,
 			Arguments:        chatArgumentsRawMessage(toolCall.Function.Arguments),
 			ReasoningContent: reasoning,
 		}, nil

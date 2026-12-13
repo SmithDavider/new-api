@@ -31,6 +31,11 @@ const (
 
 	orphanToolOutputMarker = "[tool_result without a matching tool_call]"
 
+	// chatToolMediaMarker replaces inline media inside a chat tool result.
+	// Images/files cannot live in a chat "tool" message, so they are moved to
+	// a following user message whose content carries the native media parts.
+	chatToolMediaMarker = "[tool result media moved to the following message]"
+
 	chatOpaqueCompactionNote = "[earlier conversation was compacted; the summary is stored in a format this model cannot read]"
 
 	chatCompactionSummaryPrefix = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:"
@@ -52,17 +57,20 @@ func ChatToolsForRequest(req *dto.OpenAIResponsesRequest) ([]dto.ToolCallRequest
 }
 
 type chatToolDecl struct {
-	original string
-	chatName string
-	kind     string
-	raw      map[string]any
+	original  string
+	chatName  string
+	kind      string
+	namespace string
+	raw       map[string]any
 }
 
 func buildChatTools(decls []chatToolDecl) ([]dto.ToolCallRequest, convmeta.ResponsesChatToolPlan) {
 	plan := convmeta.ResponsesChatToolPlan{
-		ChatNames:     make(map[string]string, len(decls)),
-		OriginalNames: make(map[string]string, len(decls)),
-		CustomTools:   make(map[string]string),
+		ChatNames:           make(map[string]string, len(decls)),
+		OriginalNames:       make(map[string]string, len(decls)),
+		CustomTools:         make(map[string]string),
+		NamespacedNames:     make(map[string]convmeta.ResponsesNamespacedTool),
+		NamespacedChatNames: make(map[string]string),
 	}
 	tools := make([]dto.ToolCallRequest, 0, len(decls))
 	for _, decl := range decls {
@@ -112,8 +120,15 @@ func buildChatTools(decls []chatToolDecl) ([]dto.ToolCallRequest, convmeta.Respo
 			}
 		}
 		tools = append(tools, dto.ToolCallRequest{Type: "function", Function: fn})
-		if decl.original != "" {
+		if decl.original != "" && decl.namespace == "" {
 			plan.ChatNames[decl.original] = decl.chatName
+		}
+		if decl.namespace != "" {
+			plan.NamespacedNames[decl.chatName] = convmeta.ResponsesNamespacedTool{
+				Namespace: decl.namespace,
+				Name:      decl.original,
+			}
+			plan.NamespacedChatNames[convmeta.NamespaceKey(decl.namespace, decl.original)] = decl.chatName
 		}
 		plan.OriginalNames[decl.chatName] = decl.original
 	}
@@ -138,6 +153,42 @@ func collectChatToolDecls(req *dto.OpenAIResponsesRequest) []chatToolDecl {
 	decls := make([]chatToolDecl, 0, len(rawTools))
 	for _, tool := range rawTools {
 		kind := strings.TrimSpace(kitutil.Interface2String(tool["type"]))
+		if kind == "namespace" {
+			// Codex declares plugin/MCP tools as {"type":"namespace","name":"mcp__x",
+			// "tools":[...]}. Chat upstreams only understand flat function tools,
+			// so lift every child out with a "<namespace>__<name>" function name.
+			namespace := strings.TrimSpace(toolName(tool))
+			if namespace == "" {
+				continue
+			}
+			for _, child := range parseToolArray(tool["tools"]) {
+				childKind := strings.TrimSpace(kitutil.Interface2String(child["type"]))
+				if childKind != "function" && childKind != "custom" {
+					continue
+				}
+				childName := strings.TrimSpace(toolName(child))
+				if childName == "" {
+					continue
+				}
+				dedupeKey := "namespace\x00" + namespace + "\x00" + childKind + "\x00" + childName
+				if seen[dedupeKey] {
+					continue
+				}
+				seen[dedupeKey] = true
+				chatName := dedupeChatToolName(sanitizeChatToolName(namespace+"__"+childName), used)
+				if chatName == "" {
+					continue
+				}
+				decls = append(decls, chatToolDecl{
+					original:  childName,
+					chatName:  chatName,
+					kind:      childKind,
+					namespace: namespace,
+					raw:       child,
+				})
+			}
+			continue
+		}
 		original := strings.TrimSpace(toolName(tool))
 		switch kind {
 		case "function", "custom", "tool_search":
@@ -418,6 +469,7 @@ type chatMessageBuilder struct {
 	systemChunks     []string
 	pendingReasoning string
 	pendingOrphans   []chatOrphanToolOutput
+	pendingMedia     []any
 	knownCallIDs     map[string]bool
 	plan             convmeta.ResponsesChatToolPlan
 	seenNonSystem    bool
@@ -425,6 +477,7 @@ type chatMessageBuilder struct {
 
 func (b *chatMessageBuilder) finish() []dto.Message {
 	b.flushOrphans()
+	b.flushMedia()
 	if len(b.systemChunks) > 0 {
 		system := dto.Message{Role: "system", Content: strings.Join(b.systemChunks, "\n\n")}
 		b.messages = append([]dto.Message{system}, b.messages...)
@@ -448,9 +501,9 @@ func (b *chatMessageBuilder) consumeInputItem(item map[string]any, followedByUse
 		b.addItemReasoning(item)
 		b.addToolCall(toolSearchCallItemToToolCall(item, b.plan))
 	case responsesInputTypeFunctionCallOutput:
-		b.addToolOutput(responsesCallID(item), toolOutputContent(item["output"]))
+		b.addToolOutput(responsesCallID(item), item["output"])
 	case responsesInputTypeCustomToolOutput, "tool_search_output":
-		b.addToolOutput(responsesCallID(item), customToolOutputContent(item))
+		b.addToolOutput(responsesCallID(item), customToolOutputRaw(item))
 	case "reasoning":
 		b.addReasoning(responsesReasoningItemText(item))
 	case "compaction_trigger":
@@ -488,17 +541,100 @@ func (b *chatMessageBuilder) addToolCall(call dto.ToolCallRequest) {
 		return
 	}
 	b.flushOrphans()
+	b.flushMedia()
 	b.messages = append(b.messages, dto.Message{Role: "assistant"})
 	b.messages[len(b.messages)-1].SetToolCalls([]dto.ToolCallRequest{call})
 	b.attachPendingReasoning(len(b.messages) - 1)
 }
 
-func (b *chatMessageBuilder) addToolOutput(callID string, content any) {
+func (b *chatMessageBuilder) addToolOutput(callID string, output any) {
+	content, media := splitToolOutputMedia(output)
+	if len(media) > 0 {
+		b.pendingMedia = append(b.pendingMedia, media...)
+	}
 	if callID == "" || !b.knownCallIDs[callID] {
 		b.pendingOrphans = append(b.pendingOrphans, chatOrphanToolOutput{callID: callID, content: content})
 		return
 	}
 	b.messages = append(b.messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content})
+	b.seenNonSystem = true
+}
+
+// splitToolOutputMedia separates media parts from a tool result. Chat tool
+// messages cannot carry images, so media is detached here and re-attached as a
+// following user message; the tool content keeps a text marker instead.
+func splitToolOutputMedia(output any) (any, []any) {
+	parts, ok := output.([]any)
+	if !ok {
+		return toolOutputContent(output), nil
+	}
+	media := make([]any, 0, len(parts))
+	texts := make([]string, 0, len(parts))
+	hasMedia := false
+	for _, rawPart := range parts {
+		part, ok := rawPart.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(kitutil.Interface2String(part["type"])) {
+		case "input_image":
+			media = append(media, map[string]any{"type": "image_url", "image_url": chatImagePayload(part)})
+			hasMedia = true
+		case "input_file":
+			media = append(media, map[string]any{"type": "file", "file": responsesFilePartToChatFile(part)})
+			hasMedia = true
+		case "input_audio":
+			media = append(media, map[string]any{"type": "input_audio", "input_audio": responsesPartPayload(part, "input_audio")})
+			hasMedia = true
+		case "input_text", "output_text", "text":
+			texts = append(texts, kitutil.Interface2String(part["text"]))
+		}
+	}
+	if !hasMedia {
+		return toolOutputContent(output), nil
+	}
+	text := chatToolMediaMarker
+	if joined := strings.TrimSpace(strings.Join(texts, "\n")); joined != "" {
+		text += "\n" + joined
+	}
+	return text, media
+}
+
+// chatImagePayload normalises a Responses input_image part into the chat
+// image_url payload ({url, detail}).
+func chatImagePayload(part map[string]any) any {
+	if raw, ok := part["image_url"]; ok {
+		if url, ok := raw.(string); ok && url != "" {
+			payload := map[string]any{"url": url}
+			if detail := strings.TrimSpace(kitutil.Interface2String(part["detail"])); detail != "" {
+				payload["detail"] = detail
+			}
+			return payload
+		}
+		if object, ok := raw.(map[string]any); ok {
+			return object
+		}
+	}
+	payload := map[string]any{}
+	if url := strings.TrimSpace(kitutil.Interface2String(part["url"])); url != "" {
+		payload["url"] = url
+	}
+	if detail := strings.TrimSpace(kitutil.Interface2String(part["detail"])); detail != "" {
+		payload["detail"] = detail
+	}
+	if len(payload) == 0 {
+		return part
+	}
+	return payload
+}
+
+func (b *chatMessageBuilder) flushMedia() {
+	if len(b.pendingMedia) == 0 {
+		return
+	}
+	parts := b.pendingMedia
+	b.pendingMedia = nil
+	b.messages = append(b.messages, dto.Message{Role: "user", Content: parts})
 	b.seenNonSystem = true
 }
 
@@ -577,6 +713,7 @@ func (b *chatMessageBuilder) addMessage(role string, content any, followedByUser
 			}
 		}
 		b.flushOrphans()
+		b.flushMedia()
 		b.messages = append(b.messages, dto.Message{Role: "assistant", Content: chatContent})
 		b.seenNonSystem = true
 		b.attachPendingReasoning(len(b.messages) - 1)
@@ -602,6 +739,7 @@ func (b *chatMessageBuilder) addUserContent(content any) {
 		return
 	}
 	b.flushOrphans()
+	b.flushMedia()
 	b.messages = append(b.messages, dto.Message{Role: "user", Content: chatContent})
 	b.seenNonSystem = true
 }
@@ -612,6 +750,7 @@ func (b *chatMessageBuilder) addSystemLike(text string, followedByUser bool) {
 		return
 	}
 	if b.seenNonSystem && followedByUser {
+		b.flushMedia()
 		b.messages = append(b.messages, dto.Message{Role: "user", Content: text})
 		b.seenNonSystem = true
 		return
@@ -726,11 +865,7 @@ func mergeAssistantContent(existing any, addition any) (any, bool) {
 }
 
 func functionCallItemToToolCall(item map[string]any, plan convmeta.ResponsesChatToolPlan) dto.ToolCallRequest {
-	original := strings.TrimSpace(kitutil.Interface2String(item["name"]))
-	chatName := original
-	if mapped, ok := plan.ChatName(original); ok {
-		chatName = mapped
-	}
+	chatName := chatNameForCallItem(item, plan)
 	return dto.ToolCallRequest{
 		ID:   responsesCallID(item),
 		Type: "function",
@@ -741,12 +876,23 @@ func functionCallItemToToolCall(item map[string]any, plan convmeta.ResponsesChat
 	}
 }
 
-func customToolCallItemToToolCall(item map[string]any, plan convmeta.ResponsesChatToolPlan) dto.ToolCallRequest {
+// chatNameForCallItem resolves the flattened chat function name for a replayed
+// call item, honouring Codex's optional namespace qualifier.
+func chatNameForCallItem(item map[string]any, plan convmeta.ResponsesChatToolPlan) string {
 	original := strings.TrimSpace(kitutil.Interface2String(item["name"]))
-	chatName := original
-	if mapped, ok := plan.ChatName(original); ok {
-		chatName = mapped
+	if namespace := strings.TrimSpace(kitutil.Interface2String(item["namespace"])); namespace != "" {
+		if mapped, ok := plan.ChatNameForNamespaced(namespace, original); ok {
+			return mapped
+		}
 	}
+	if mapped, ok := plan.ChatName(original); ok {
+		return mapped
+	}
+	return original
+}
+
+func customToolCallItemToToolCall(item map[string]any, plan convmeta.ResponsesChatToolPlan) dto.ToolCallRequest {
+	chatName := chatNameForCallItem(item, plan)
 	input := item["input"]
 	if input == nil {
 		input = ""
@@ -780,9 +926,9 @@ func toolSearchCallItemToToolCall(item map[string]any, plan convmeta.ResponsesCh
 	}
 }
 
-func customToolOutputContent(item map[string]any) any {
+func customToolOutputRaw(item map[string]any) any {
 	if output, ok := item["output"]; ok && output != nil {
-		return toolOutputContent(output)
+		return output
 	}
 	return canonicalJSONString(item)
 }
@@ -841,6 +987,12 @@ func ToolChoiceForChat(raw json.RawMessage, plan convmeta.ResponsesChatToolPlan)
 	switch kind {
 	case "function", "custom":
 		name := strings.TrimSpace(kitutil.Interface2String(choice["name"]))
+		if namespace := strings.TrimSpace(kitutil.Interface2String(choice["namespace"])); namespace != "" {
+			if chatName, ok := plan.ChatNameForNamespaced(namespace, name); ok {
+				return map[string]any{"type": "function", "function": map[string]any{"name": chatName}}
+			}
+			return "auto"
+		}
 		chatName, ok := plan.ChatName(name)
 		if !ok {
 			if kind == "custom" {
@@ -859,6 +1011,9 @@ func ToolChoiceForChat(raw json.RawMessage, plan convmeta.ResponsesChatToolPlan)
 			return "auto"
 		}
 		return map[string]any{"type": "function", "function": map[string]any{"name": plan.ToolSearchName}}
+	case "namespace":
+		// A whole-namespace choice has no chat equivalent; let the model choose.
+		return "auto"
 	default:
 		return "auto"
 	}

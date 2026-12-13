@@ -232,3 +232,99 @@ func TestToolChoiceFallsBackWhenHostedToolDropped(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "auto", got.ToolChoice)
 }
+
+func TestNamespaceToolsAreFlattened(t *testing.T) {
+	req := &dto.OpenAIResponsesRequest{
+		Model: "glm-5.3-flash",
+		Tools: mustRawMessage(t, []map[string]any{
+			{"type": "function", "name": "exec_command", "parameters": map[string]any{"type": "object", "properties": map[string]any{}}},
+			{
+				"type": "namespace", "name": "mcp__probe", "description": "probe tools",
+				"tools": []map[string]any{
+					{"type": "function", "name": "echo", "description": "Echo text",
+						"parameters": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}}},
+				},
+			},
+			{
+				"type": "namespace", "name": "multi_agent_v1",
+				"tools": []map[string]any{
+					{"type": "function", "name": "spawn_agent", "parameters": map[string]any{"type": "object", "properties": map[string]any{}}},
+				},
+			},
+			{"type": "web_search"},
+		}),
+		Input: mustRawMessage(t, []map[string]any{
+			{"type": "message", "role": "user", "content": []map[string]any{{"type": "input_text", "text": "go"}}},
+			{"type": "function_call", "name": "echo", "namespace": "mcp__probe", "call_id": "c1", "arguments": `{"text":"hi"}`},
+			{"type": "function_call_output", "call_id": "c1", "output": "ok"},
+		}),
+	}
+
+	got, err := ResponsesRequestToChatCompletionsRequest(req)
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(got.Tools))
+	for _, tool := range got.Tools {
+		assert.Equal(t, "function", tool.Type)
+		names = append(names, tool.Function.Name)
+	}
+	assert.ElementsMatch(t, []string{"exec_command", "mcp__probe__echo", "multi_agent_v1__spawn_agent"}, names)
+
+	// The replayed namespaced call resolves to the flattened function name.
+	var callName string
+	for _, message := range got.Messages {
+		for _, call := range message.ParseToolCalls() {
+			callName = call.Function.Name
+		}
+	}
+	assert.Equal(t, "mcp__probe__echo", callName)
+
+	plan := BuildChatToolPlan(req)
+	entry, ok := plan.Namespaced("mcp__probe__echo")
+	require.True(t, ok)
+	assert.Equal(t, "mcp__probe", entry.Namespace)
+	assert.Equal(t, "echo", entry.Name)
+	// The chat-side name keeps the namespace prefix; the Responses-side name is
+	// the bare child tool name and the namespace travels separately.
+	assert.Equal(t, "echo", plan.OriginalName("mcp__probe__echo"))
+}
+
+func TestToolOutputMediaMovedToUserMessage(t *testing.T) {
+	req := &dto.OpenAIResponsesRequest{
+		Model: "glm-5.3-flash",
+		Tools: mustRawMessage(t, []map[string]any{
+			{"type": "function", "name": "view_image", "parameters": map[string]any{"type": "object", "properties": map[string]any{}}},
+		}),
+		Input: mustRawMessage(t, []map[string]any{
+			{"type": "message", "role": "user", "content": []map[string]any{{"type": "input_text", "text": "look"}}},
+			{"type": "function_call", "name": "view_image", "call_id": "c1", "arguments": `{"path":"pic.png"}`},
+			{"type": "function_call_output", "call_id": "c1", "output": []map[string]any{
+				{"type": "input_image", "image_url": "data:image/png;base64,AAAA", "detail": "high"},
+			}},
+		}),
+	}
+
+	got, err := ResponsesRequestToChatCompletionsRequest(req)
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 4)
+
+	toolMessage := got.Messages[2]
+	assert.Equal(t, "tool", toolMessage.Role)
+	text, ok := toolMessage.Content.(string)
+	require.True(t, ok)
+	assert.Contains(t, text, chatToolMediaMarker)
+	assert.NotContains(t, text, "base64")
+
+	mediaMessage := got.Messages[3]
+	assert.Equal(t, "user", mediaMessage.Role)
+	parts, ok := mediaMessage.Content.([]any)
+	require.True(t, ok)
+	require.Len(t, parts, 1)
+	part, ok := parts[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "image_url", part["type"])
+	imageURL, ok := part["image_url"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "data:image/png;base64,AAAA", imageURL["url"])
+	assert.Equal(t, "high", imageURL["detail"])
+}

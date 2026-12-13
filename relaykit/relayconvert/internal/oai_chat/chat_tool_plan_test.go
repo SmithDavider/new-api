@@ -174,3 +174,25 @@ func jsonField(t *testing.T, raw json.RawMessage, field string) any {
 	require.NoError(t, json.Unmarshal(raw, &payload))
 	return payload[field]
 }
+
+func TestChatResponseRestoresNamespace(t *testing.T) {
+	plan := convmeta.ResponsesChatToolPlan{
+		OriginalNames:   map[string]string{"mcp__probe__echo": "echo"},
+		NamespacedNames: map[string]convmeta.ResponsesNamespacedTool{"mcp__probe__echo": {Namespace: "mcp__probe", Name: "echo"}},
+	}
+	resp := &dto.OpenAITextResponse{
+		Id: "chatcmpl-3",
+		Choices: []dto.OpenAITextResponseChoice{{
+			Message: dto.Message{ToolCalls: chatToolCalls(t,
+				dto.ToolCallRequest{ID: "call_ns", Type: "function", Function: dto.FunctionRequest{Name: "mcp__probe__echo", Arguments: `{"text":"hi"}`}},
+			)},
+		}},
+	}
+
+	out, _, err := ChatCompletionsResponseToResponsesResponseWithToolPlan(resp, "resp_3", plan)
+	require.NoError(t, err)
+	require.Len(t, out.Output, 1)
+	assert.Equal(t, responsesOutputTypeFunctionCall, out.Output[0].Type)
+	assert.Equal(t, "echo", out.Output[0].Name)
+	assert.Equal(t, "mcp__probe", out.Output[0].Namespace)
+}
