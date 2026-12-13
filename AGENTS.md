@@ -11,27 +11,23 @@
 
 ## 项目上下文
 > 此部分由 Agent 自动维护，保持简短、准确、最新。
-- 项目目的：个人中转站，实际运行在 Docker Desktop（compose 项目 `extra`）。
-- 技术栈与框架：Go 后端 + React/Rsbuild 前端，SQLite 本地存储。
+- 项目目的：为 Codex 等客户端提供模型请求中转，并保持 Responses API 的工具调用、推理和流式事件兼容。
+- 技术栈与框架：Go 后端 + React/Rsbuild 前端，SQLite 本地存储，Docker/Compose 部署。
 - 已完成：
-  - 生成 `vendor/`（290MB，已被 .gitignore 忽略）后用仓库 `Dockerfile` 多阶段构建出自建镜像 `new-api-demo:latest`；
-  - compose 项目 `extra` 的 `new-api` 服务已切到自建镜像，容器名 `new-api-demo`；
-  - 线上验证：直连 3000、经 nginx 8443 均返回 HTTP 200 且 healthy，数据无丢；
-  - 因重建后密码不匹配，重置了 `admin` 登录密码（凭据仅保存在本地环境，不写入仓库）；
-  - 本地调用 CC Switch 图片识别链路已验证。
+  - 本地仓库 `/Users/david/workspace/new-api-server-src` 的分支 `codex-responses-parity` 已完成 Responses/Chat 兼容与原生 Responses 透传修复，最新部署提交为 `f398046`；
+  - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261213-2248`；
+  - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
+  - 线上验证：8443 状态接口返回 200，443 仅放行 `/new-api/v1/`（受保护接口返回 401 属预期），Codex 的 `/v1/responses` 流式请求持续返回 200。
 - 待办：
-  - 如需开机自启，补 launchd 配置；
-  - 完成 `context.md` 与项目级 AGENTS.md 的最终合并确认。
+  - 观察 Codex 长会话、工具调用、namespace/custom/tool_search、图片及推理回放等边界场景；
+  - 如需继续扩展，再评估 Claude/Gemini 同类兼容及原生入口 namespace 展开；
+  - 清理服务器旧源码副本和过期 `amd64-prev-*` 镜像前需先确认回滚窗口；
+  - CC Switch 中失效的旧供应商 `http` 仍指向 `127.0.0.1:18080`，应由用户改 IP 或删除。
 - 关键决策/约束：
-  - `new-api-source` 使用独立 Git 仓库管理，默认分支 `main`，不再纳入 `Extra` 根仓库；
-  - 线上部署文件：`/Users/book/Workspace/Extra/docker-compose.yml`（改动前已备份 `.bak-*`）；
-  - 数据目录：`/Users/book/Workspace/Extra/new-api-data`，容器内存上限 `512M`；
-  - Docker 构建不联网下载 Go 依赖，使用 `vendor/`；
-  - 本机无 Go/Bun/Node，构建全部在容器内完成；重建命令：
-    `docker build --platform linux/arm64 -t new-api-demo:latest .`（需 `vendor/` 已生成）；
-  - 网络：Docker Hub 按 tag 拉取会卡住，按 digest 拉取可走已配置镜像源；容器内可达
-    `goproxy.cn` / `registry.npmmirror.com`，`registry-1.docker.io` 不可达；
-  - `new-api` 的 service 名不可改：nginx 反代写死 `http://new-api:3000`，容器名改动不影响该网络别名；
-  - 自建镜像相对上游的唯一改动：修复 `model/channel.go` 中 `ChannelInfo.Scan` 未处理 string（SQLite json 列返回 string）导致 `channel_info` 读不出来的 bug。
-
-- 最后更新：2026-11-14
+  - 本地仓库是唯一权威源码；无远端，每次代码改动先提交，再按手工流程部署并打 `deploy-*` 标签；
+  - 线上源码副本 `/opt/new-api/source/new-api-source` 非 Git 仓库，部署文件为 `/opt/new-api/compose.amd64.yml`；
+  - 渠道 5 的上游原生支持 Responses，不得再经过 `/v1/chat/completions` 转换；
+  - 不读取、打印或外传 OpenCode key、new-api token、SSH 私钥及其他凭据；
+  - 不改证书、数据库迁移、SSH 配置，不自行切换 CC Switch 模式或供应商；
+  - 所有项目级依赖安装到项目虚拟环境或容器内，避免污染全局环境。
+- 最后更新：2026-12-13
