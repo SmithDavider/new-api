@@ -24,7 +24,7 @@
   - 原生 Responses 图片流式转发已验证：经域名 HTTPS 入口携带 `input_image`，模型正确识别测试图中的 `CODEX 7319` 文字、几何形状及布局，SSE 正常完成并返回 200。
   - 域名根路径不再提供网页并返回 404；公开登录页 `/new-api/` 底部居中展示 `鄂ICP备2026075657号` 并链接 `http://beian.miit.gov.cn/`；
   - 安全守卫支持危险命令阻断、流式正文窗口检测、工具调用阻断、媒体 fail-closed、分范围规则、安全审计和 30 天自动清理；策略仅在 `SafetyPolicy` 成功保存到数据库后生效；
-  - 线上已保存并启用 `SafetyPolicy`：危险命令 `block`、默认语义 `audit`、媒体 `block_if_unscanned`，`DangerousCommandPatterns` 已保存 42 条规则；
+  - 线上已保存并启用 `SafetyPolicy`：危险命令 `block`、默认语义 `audit`、媒体 `audit`，`DangerousCommandPatterns` 已保存 42 条规则；图片请求直接转发并记录未审核媒体审计；
   - 入站只扫描当前用户轮次及其后的工具结果，不再重复扫描 Codex 历史消息；历史危险示例不会反复误拦，当前轮次命中会返回 `dangerous_command_blocked`。
 - 待办：
   - 观察 Codex 长会话、工具调用、namespace/custom/tool_search、图片及推理回放等边界场景；
@@ -37,7 +37,7 @@
   - 线上源码副本 `/opt/new-api/source/new-api-source` 非 Git 仓库，部署文件为 `/opt/new-api/compose.amd64.yml`；
   - 渠道 5 的上游原生支持 Responses，不得再经过 `/v1/chat/completions` 转换；
   - 安全策略必须以已保存的 `SafetyPolicy` 为准，代码默认值不得在未保存时主动拦截；
-  - 含图片或文件且未配置审核提供方时，严格策略会 fail-closed；需要在 `SafetyPolicy.moderation` 中配置兼容审核服务；
+  - 当前 `media_policy=audit`，所有图片/文件均放行；如需阻断未审核媒体，将策略改为 `block_if_unscanned` 并配置兼容审核服务；
   - 公网不得再使用 IP、80 或 443 访问 API；正式入口固定为 `https://smithdavider.cn:8443/new-api/`；
   - 证书由 acme.sh 管理，80 入方向必须持续放行用于 HTTP-01 自动续期；
   - 备案 footer 位于 `web/src/features/auth/auth-layout.tsx`，随 new-api 前端镜像发布；
