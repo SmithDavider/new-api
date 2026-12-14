@@ -35,6 +35,8 @@ const defaultSecuritySettings: SecuritySettings = {
   CheckSensitiveOnResponseEnabled: false,
   SensitiveWords: '',
   DangerousCommandPatterns: '',
+  SafetyPolicy:
+    '{\n  "enabled": true,\n  "default_mode": "audit",\n  "dangerous_command_mode": "block",\n  "stream_window_bytes": 4096,\n  "audit_retention_days": 30,\n  "media_policy": "block_if_unscanned",\n  "rules": [],\n  "moderation": {\n    "enabled": false,\n    "endpoint": "",\n    "api_key": "",\n    "model": ""\n  }\n}',
   'fetch_setting.enable_ssrf_protection': true,
   'fetch_setting.allow_private_ip': false,
   'fetch_setting.domain_filter_mode': false,

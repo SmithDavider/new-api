@@ -90,6 +90,7 @@ const (
 	LogTypeError   = 5
 	LogTypeRefund  = 6
 	LogTypeLogin   = 7
+	LogTypeSafety  = 8
 )
 
 func ensureLogRequestId(log *Log) {
@@ -294,6 +295,69 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	err := createLog(log)
 	if err != nil {
 		logger.LogError(c, "failed to record log: "+err.Error())
+	}
+}
+
+type RecordSafetyAuditLogParams struct {
+	UserId    int
+	ChannelId int
+	ModelName string
+	TokenName string
+	TokenId   int
+	IsStream  bool
+	Group     string
+	Event     map[string]interface{}
+}
+
+// RecordSafetyAuditLog stores safety decisions without raw prompt or response
+// contents. Findings contain rule identifiers and match metadata only.
+func RecordSafetyAuditLog(c *gin.Context, params RecordSafetyAuditLogParams) {
+	eventJSON := common.MapToJsonStr(params.Event)
+	content := "safety policy audit"
+	if action, ok := params.Event["action"].(string); ok && action != "" {
+		content += ": " + action
+	}
+	username := ""
+	if c != nil {
+		username = c.GetString("username")
+	}
+	requestId := ""
+	upstreamRequestId := ""
+	if c != nil {
+		requestId = c.GetString(common.RequestIdKey)
+		upstreamRequestId = c.GetString(common.UpstreamRequestIdKey)
+	}
+	needRecordIp := false
+	if params.UserId > 0 {
+		if settingMap, err := GetUserSetting(params.UserId, false); err == nil {
+			needRecordIp = settingMap.RecordIpLog
+		}
+	}
+	other := map[string]interface{}{"safety_audit": params.Event}
+	log := &Log{
+		UserId:            params.UserId,
+		Username:          username,
+		CreatedAt:         common.GetTimestamp(),
+		Type:              LogTypeSafety,
+		Content:           content,
+		ModelName:         params.ModelName,
+		TokenName:         params.TokenName,
+		TokenId:           params.TokenId,
+		ChannelId:         params.ChannelId,
+		IsStream:          params.IsStream,
+		Group:             params.Group,
+		RequestId:         requestId,
+		UpstreamRequestId: upstreamRequestId,
+		Other:             eventJSON,
+	}
+	if needRecordIp && c != nil {
+		log.Ip = c.ClientIP()
+	}
+	// Keep the structured event in Other as well. Use a fresh map so callers
+	// cannot mutate the persisted representation after the call.
+	log.Other = common.MapToJsonStr(other)
+	if err := createLog(log); err != nil {
+		common.SysLog("failed to record safety audit log: " + err.Error())
 	}
 }
 
@@ -706,4 +770,36 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		return 0, result.Error
 	}
 	return result.RowsAffected, nil
+}
+
+func DeleteOldSafetyAuditBatch(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if nil != ctx.Err() {
+		return 0, ctx.Err()
+	}
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		var total int64
+		if err := LOG_DB.WithContext(ctx).Model(&Log{}).
+			Where("type = ? AND created_at < ?", LogTypeSafety, targetTimestamp).
+			Count(&total).Error; err != nil {
+			return 0, err
+		}
+		if total == 0 {
+			return 0, nil
+		}
+		if err := LOG_DB.WithContext(ctx).Exec(
+			"ALTER TABLE logs DELETE WHERE type = ? AND created_at < ? SETTINGS mutations_sync = 1",
+			LogTypeSafety, targetTimestamp,
+		).Error; err != nil {
+			return 0, err
+		}
+		return total, nil
+	}
+	result := LOG_DB.WithContext(ctx).
+		Where("type = ? AND created_at < ?", LogTypeSafety, targetTimestamp).
+		Limit(limit).
+		Delete(&Log{})
+	return result.RowsAffected, result.Error
 }

@@ -238,6 +238,7 @@ export type SecuritySettings = {
   CheckSensitiveOnResponseEnabled: boolean
   SensitiveWords: string
   DangerousCommandPatterns: string
+  SafetyPolicy: string
   'fetch_setting.enable_ssrf_protection': boolean
   'fetch_setting.allow_private_ip': boolean
   'fetch_setting.domain_filter_mode': boolean

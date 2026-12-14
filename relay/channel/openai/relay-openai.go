@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -121,13 +122,21 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	shouldSendLastResp := true
+	policy := setting.SafetyPolicyConfig
+	safetyEnabled := policy.Enabled && info.RelayFormat == types.RelayFormatOpenAI
+	safetyBuffered := safetyEnabled && (policy.DefaultMode != setting.SafetyModeAudit || policy.DangerousCommandMode != setting.SafetyModeAudit)
+	var safetyChunks []string
+	var safetyText strings.Builder
 
 	// 检查是否为音频模型
 	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			if safetyBuffered {
+				safetyChunks = append(safetyChunks, lastStreamData)
+			} else if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog("error handling stream format: " + err.Error())
 				sr.Error(err)
 			}
@@ -139,6 +148,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 
 			lastStreamData = data
+			if safetyEnabled {
+				collectSafetyText(data, &safetyText)
+			}
 			collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
 			if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, "error processing stream token data: "+err.Error())
@@ -165,11 +177,38 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
+	if safetyEnabled {
+		decision := service.EvaluateSafety(info, setting.SafetyDirectionOutput, safetyText.String(), 0)
+		if decision.Matched && decision.Action == setting.SafetyModeRedact {
+			// Chat chunks are JSON framed, so in-place redaction would leak the
+			// original text across already-created events. Fail closed instead.
+			decision.Action = setting.SafetyModeBlock
+			decision.Blocked = true
+		}
+		if decision.Matched {
+			service.RecordSafetyDecision(c, info, decision, setting.SafetyDirectionOutput)
+		}
+		if decision.Blocked {
+			sendChatSafetyFailure(c, decision)
+			return usage, nil
+		}
+		if safetyBuffered {
+			safetyChunks = append(safetyChunks, lastStreamData)
+			for _, chunk := range safetyChunks {
+				if err := HandleStreamFormat(c, info, chunk, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+					common.SysLog("error handling stream format: " + err.Error())
+				}
+			}
+		}
+	}
+
 	// 处理最后的响应
-	shouldSendLastResp := true
 	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
 		&containStreamUsage, info, &shouldSendLastResp); err != nil {
 		logger.LogError(c, fmt.Sprintf("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
+	}
+	if safetyBuffered {
+		shouldSendLastResp = false
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
@@ -202,6 +241,32 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
+}
+
+func collectSafetyText(data string, builder *strings.Builder) {
+	content := service.ExtractSafetyContentFromJSON(common.StringToByteSlice(data))
+	if content.Text != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(content.Text)
+	}
+}
+
+func sendChatSafetyFailure(c *gin.Context, decision service.SafetyDecision) {
+	payload := map[string]any{
+		"error": map[string]any{
+			"type":    "dangerous_command_blocked",
+			"code":    "dangerous_command_blocked",
+			"message": "The response was blocked by the safety policy.",
+		},
+	}
+	data, err := common.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_ = helper.StringData(c, string(data))
+	_ = decision
 }
 
 func collectStreamFunctionCallNames(data string, seen map[string]struct{}, names *[]string) {

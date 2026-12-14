@@ -213,6 +213,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = channelErr
 			break
 		}
+		relayInfo.InitChannelMeta(c)
+		if safetyErr := checkSafetyInput(c, relayInfo); safetyErr != nil {
+			newAPIError = safetyErr
+			break
+		}
 		addUsedChannel(c, channel.Id)
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr

@@ -567,6 +567,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const changedFieldsText = changedFieldTokens
     .map((field) => t(CHANNEL_FIELD_LABELS[field] ?? field))
     .join(', ')
+  const safetyAudit = other?.safety_audit
   const showManageAuditSection =
     isManage && props.isAdmin && (operationText != null || auditRoute != null)
 
@@ -737,6 +738,47 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
         </div>
+
+        {props.isAdmin && safetyAudit && (
+          <DetailSection label={t('Safety Policy')}>
+            <div className='space-y-1'>
+              <DetailRow
+                label={t('Direction')}
+                value={safetyAudit.direction || '-'}
+                mono
+              />
+              <DetailRow
+                label={t('Action')}
+                value={safetyAudit.action || '-'}
+                mono
+              />
+              <DetailRow
+                label={t('Blocked')}
+                value={safetyAudit.blocked ? t('Yes') : t('No')}
+              />
+              {safetyAudit.media_unreviewed ? (
+                <DetailRow
+                  label={t('Unreviewed media')}
+                  value={String(safetyAudit.media_unreviewed)}
+                />
+              ) : null}
+              {safetyAudit.provider_error ? (
+                <DetailRow
+                  label={t('Provider Error')}
+                  value={safetyAudit.provider_error}
+                />
+              ) : null}
+              {safetyAudit.findings?.map((finding, index) => (
+                <DetailRow
+                  key={`${finding.rule_id || 'rule'}-${index}`}
+                  label={t('Rule')}
+                  value={`${finding.rule_id || '-'} (${finding.action || '-'})`}
+                  mono
+                />
+              ))}
+            </div>
+          </DetailSection>
+        )}
 
         {/* Request conversion (admin only, not for refund) */}
         {showConversion && (
