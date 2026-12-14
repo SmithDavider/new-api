@@ -17,18 +17,25 @@
   - 本地仓库 `/Users/david/workspace/new-api-server-src` 的分支 `codex-responses-parity` 已完成 Responses/Chat 兼容与原生 Responses 透传修复，最新部署提交为 `f398046`；
   - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261213-2248`；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
-  - 线上验证：8443 状态接口返回 200，443 仅放行 `/new-api/v1/`（受保护接口返回 401 属预期），Codex 的 `/v1/responses` 流式请求持续返回 200。
-  - 原生 Responses 图片流式转发已验证：经 443 入口携带 `input_image`，模型正确识别测试图中的 `CODEX 7319` 文字、几何形状及布局，SSE 正常完成并返回 200。
+  - 公网入口已切换为 `https://smithdavider.cn:8443/new-api/v1`；Web UI 为 `https://smithdavider.cn:8443/new-api/`；
+  - nginx 仅允许域名 `smithdavider.cn:8443`，使用 IP 或错误 Host 会被 `444`/TLS 握手拒绝；旧 443 明文入口已关闭，80 仅用于 ACME 和 HTTPS 跳转；
+  - 证书由 acme.sh 使用 Let's Encrypt HTTP-01 管理，ECC 证书有效期至 2027-03-14，续期 cron 每 6 小时检查一次，续期后自动 reload nginx；
+  - 线上验证：域名 HTTPS 证书校验通过，`/new-api/api/status` 返回 200，Codex `/v1/responses` SSE 返回 200 并正常输出；
+  - 原生 Responses 图片流式转发已验证：经域名 HTTPS 入口携带 `input_image`，模型正确识别测试图中的 `CODEX 7319` 文字、几何形状及布局，SSE 正常完成并返回 200。
 - 待办：
   - 观察 Codex 长会话、工具调用、namespace/custom/tool_search、图片及推理回放等边界场景；
   - 如需继续扩展，再评估 Claude/Gemini 同类兼容及原生入口 namespace 展开；
   - 清理服务器旧源码副本和过期 `amd64-prev-*` 镜像前需先确认回滚窗口；
+  - 轮换旧阿里云 DNS 凭据并确认清理旧 acme.sh 备份；旧凭据不得再使用；
   - CC Switch 中失效的旧供应商 `http` 仍指向 `127.0.0.1:18080`，应由用户改 IP 或删除。
 - 关键决策/约束：
   - 本地仓库是唯一权威源码；无远端，每次代码改动先提交，再按手工流程部署并打 `deploy-*` 标签；
   - 线上源码副本 `/opt/new-api/source/new-api-source` 非 Git 仓库，部署文件为 `/opt/new-api/compose.amd64.yml`；
   - 渠道 5 的上游原生支持 Responses，不得再经过 `/v1/chat/completions` 转换；
+  - 公网不得再使用 IP、80 或 443 访问 API；正式入口固定为 `https://smithdavider.cn:8443/new-api/`；
+  - 证书由 acme.sh 管理，80 入方向必须持续放行用于 HTTP-01 自动续期；
+  - 配置切换前的备份位于 `/opt/new-api/backup-domain-https-20261214-153305`；
   - 不读取、打印或外传 OpenCode key、new-api token、SSH 私钥及其他凭据；
-  - 不改证书、数据库迁移、SSH 配置，不自行切换 CC Switch 模式或供应商；
+  - 不改数据库迁移或 SSH 配置，不自行切换 CC Switch 模式或供应商；
   - 所有项目级依赖安装到项目虚拟环境或容器内，避免污染全局环境。
-- 最后更新：2026-12-13
+- 最后更新：2026-12-14
