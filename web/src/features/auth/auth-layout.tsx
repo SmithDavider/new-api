@@ -31,7 +31,7 @@ export function AuthLayout({ children }: AuthLayoutProps) {
   const { systemName, logo, loading } = useSystemConfig()
 
   return (
-    <div className='relative grid h-svh max-w-none'>
+    <div className='relative flex min-h-svh max-w-none flex-col'>
       <Link
         to='/'
         className='absolute top-4 left-4 z-10 flex items-center gap-2 transition-opacity hover:opacity-80 sm:top-8 sm:left-8'
@@ -53,11 +53,21 @@ export function AuthLayout({ children }: AuthLayoutProps) {
           <h1 className='text-xl font-medium'>{systemName}</h1>
         )}
       </Link>
-      <div className='container flex items-center pt-16 sm:pt-0'>
+      <div className='container flex flex-1 items-center pt-16 sm:pt-0'>
         <div className='mx-auto flex w-full flex-col justify-center space-y-2 px-4 py-8 sm:w-[480px] sm:p-8'>
           {children}
         </div>
       </div>
+      <footer className='relative z-10 flex justify-center px-4 pb-6 text-center text-xs text-muted-foreground'>
+        <a
+          href='http://beian.miit.gov.cn/'
+          target='_blank'
+          rel='noopener noreferrer'
+          className='transition-colors hover:text-foreground hover:underline'
+        >
+          鄂ICP备2026075657号
+        </a>
+      </footer>
     </div>
   )
 }
