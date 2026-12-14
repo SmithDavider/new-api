@@ -14,15 +14,15 @@
 - 项目目的：为 Codex 等客户端提供模型请求中转，并保持 Responses API 的工具调用、推理和流式事件兼容。
 - 技术栈与框架：Go 后端 + React/Rsbuild 前端，SQLite 本地存储，Docker/Compose 部署。
 - 已完成：
-  - 本地仓库 `/Users/david/workspace/new-api-server-src` 的分支 `codex-responses-parity` 已完成 Responses/Chat 兼容与原生 Responses 透传修复，最新部署提交为 `f398046`；
-  - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261213-2248`；
+  - 本地仓库 `/Users/david/workspace/new-api-server-src` 的分支 `codex-responses-parity` 已完成 Responses/Chat 兼容与原生 Responses 透传修复，最新部署提交为 `c2abb24`；
+  - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261214-1648`；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
   - 公网入口已切换为 `https://smithdavider.cn:8443/new-api/v1`；Web UI 为 `https://smithdavider.cn:8443/new-api/`；
   - nginx 仅允许域名 `smithdavider.cn:8443`，使用 IP 或错误 Host 会被 `444`/TLS 握手拒绝；旧 443 明文入口已关闭，80 仅用于 ACME 和 HTTPS 跳转；
   - 证书由 acme.sh 使用 Let's Encrypt HTTP-01 管理，ECC 证书有效期至 2027-03-14，续期 cron 每 6 小时检查一次，续期后自动 reload nginx；
   - 线上验证：域名 HTTPS 证书校验通过，`/new-api/api/status` 返回 200，Codex `/v1/responses` SSE 返回 200 并正常输出；
   - 原生 Responses 图片流式转发已验证：经域名 HTTPS 入口携带 `input_image`，模型正确识别测试图中的 `CODEX 7319` 文字、几何形状及布局，SSE 正常完成并返回 200。
-  - 域名根路径已提供公开备案首页，底部居中展示 `鄂ICP备2026075657号` 并链接 `http://beian.miit.gov.cn/`，控制台仍通过 `/new-api/` 进入。
+  - 域名根路径不再提供网页并返回 404；公开登录页 `/new-api/` 底部居中展示 `鄂ICP备2026075657号` 并链接 `http://beian.miit.gov.cn/`；
 - 待办：
   - 观察 Codex 长会话、工具调用、namespace/custom/tool_search、图片及推理回放等边界场景；
   - 如需继续扩展，再评估 Claude/Gemini 同类兼容及原生入口 namespace 展开；
@@ -35,7 +35,7 @@
   - 渠道 5 的上游原生支持 Responses，不得再经过 `/v1/chat/completions` 转换；
   - 公网不得再使用 IP、80 或 443 访问 API；正式入口固定为 `https://smithdavider.cn:8443/new-api/`；
   - 证书由 acme.sh 管理，80 入方向必须持续放行用于 HTTP-01 自动续期；
-  - 备案首页源文件为 `deploy/icp-home/index.html`，线上挂载到 nginx 的 `/usr/share/nginx/icp-home`；
+  - 备案 footer 位于 `web/src/features/auth/auth-layout.tsx`，随 new-api 前端镜像发布；
   - 本次 HTTPS 切换备份已按用户要求删除；
   - 不读取、打印或外传 OpenCode key、new-api token、SSH 私钥及其他凭据；
   - 不改数据库迁移或 SSH 配置，不自行切换 CC Switch 模式或供应商；
