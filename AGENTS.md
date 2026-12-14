@@ -24,10 +24,10 @@
   - 原生 Responses 图片流式转发已验证：经域名 HTTPS 入口携带 `input_image`，模型正确识别测试图中的 `CODEX 7319` 文字、几何形状及布局，SSE 正常完成并返回 200。
   - 域名根路径不再提供网页并返回 404；公开登录页 `/new-api/` 底部居中展示 `鄂ICP备2026075657号` 并链接 `http://beian.miit.gov.cn/`；
   - 安全守卫支持危险命令阻断、流式正文窗口检测、工具调用阻断、媒体 fail-closed、分范围规则、安全审计和 30 天自动清理；策略仅在 `SafetyPolicy` 成功保存到数据库后生效；
-  - 入站只扫描当前用户轮次及其后的工具结果，不再重复扫描 Codex 历史消息；线上当前没有 `SafetyPolicy` 记录，因此守卫不会仅凭代码默认值拦截请求。
+  - 线上已保存并启用 `SafetyPolicy`：危险命令 `block`、默认语义 `audit`、媒体 `block_if_unscanned`，`DangerousCommandPatterns` 已保存 42 条规则；
+  - 入站只扫描当前用户轮次及其后的工具结果，不再重复扫描 Codex 历史消息；历史危险示例不会反复误拦，当前轮次命中会返回 `dangerous_command_blocked`。
 - 待办：
   - 观察 Codex 长会话、工具调用、namespace/custom/tool_search、图片及推理回放等边界场景；
-  - 如需启用安全守卫，在 new-api「System Settings → Security → Safety Policy」确认并保存策略 JSON；
   - 如需继续扩展，再评估 Claude/Gemini 同类兼容及原生入口 namespace 展开；
   - 清理服务器旧源码副本和过期 `amd64-prev-*` 镜像前需先确认回滚窗口；
   - 轮换旧阿里云 DNS 凭据并确认清理旧 acme.sh 备份；旧凭据不得再使用；
