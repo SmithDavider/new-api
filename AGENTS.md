@@ -16,6 +16,8 @@
 - 已完成：
   - 本地仓库 `/Users/david/workspace/new-api-server-src` 的分支 `codex-responses-parity` 已完成 Responses/Chat 兼容与原生 Responses 透传修复，最新部署提交为 `a766345`；
   - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261214-2046`；
+  - 请求体链路已调整为 96 MiB：nginx `client_max_body_size=100663296`，new-api `MAX_REQUEST_BODY_MB=96`，容器内存上限提升到 1 GiB；
+  - 请求体磁盘缓存已启用：阈值 8 MiB、最大 512 MiB、目录 `/data/cache`；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
   - 公网入口已切换为 `https://smithdavider.cn:8443/new-api/v1`；Web UI 为 `https://smithdavider.cn:8443/new-api/`；
   - nginx 仅允许域名 `smithdavider.cn:8443`，使用 IP 或错误 Host 会被 `444`/TLS 握手拒绝；旧 443 明文入口已关闭，80 仅用于 ACME 和 HTTPS 跳转；
@@ -36,6 +38,8 @@
   - 本地仓库是唯一权威源码；无远端，每次代码改动先提交，再按手工流程部署并打 `deploy-*` 标签；
   - 线上源码副本 `/opt/new-api/source/new-api-source` 非 Git 仓库，部署文件为 `/opt/new-api/compose.amd64.yml`；
   - 渠道 5 的上游原生支持 Responses，不得再经过 `/v1/chat/completions` 转换；
+  - nginx 与 new-api 的请求体上限必须保持同步，当前均为 96 MiB；图片 Base64 会额外增加约 1/3 体积；
+  - 大请求优先使用磁盘缓存，磁盘空间不足或缓存目录不可用时应先处理再提高上限；
   - 安全策略必须以已保存的 `SafetyPolicy` 为准，代码默认值不得在未保存时主动拦截；
   - 当前 `media_policy=audit`，所有图片/文件均放行；如需阻断未审核媒体，将策略改为 `block_if_unscanned` 并配置兼容审核服务；
   - 公网不得再使用 IP、80 或 443 访问 API；正式入口固定为 `https://smithdavider.cn:8443/new-api/`；
