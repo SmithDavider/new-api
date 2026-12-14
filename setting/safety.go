@@ -70,6 +70,7 @@ type SafetyPolicy struct {
 }
 
 var SafetyPolicyConfig = DefaultSafetyPolicy()
+var SafetyPolicyConfigured = false
 
 func DefaultSafetyPolicy() SafetyPolicy {
 	policy := SafetyPolicy{}
@@ -165,7 +166,12 @@ func UpdateSafetyPolicyFromJSON(value string) error {
 		return err
 	}
 	SafetyPolicyConfig = policy
+	SafetyPolicyConfigured = true
 	return nil
+}
+
+func SafetyPolicyActive() bool {
+	return SafetyPolicyConfigured && SafetyPolicyConfig.Enabled
 }
 
 func SafetyPolicySnapshot() SafetyPolicy {

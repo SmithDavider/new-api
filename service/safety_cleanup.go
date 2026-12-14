@@ -18,7 +18,7 @@ type safetyAuditCleanupPayload struct {
 func (safetyAuditCleanupHandler) Type() string { return model.SystemTaskTypeSafetyAuditCleanup }
 
 func (safetyAuditCleanupHandler) Enabled() bool {
-	return setting.SafetyPolicyConfig.Enabled && setting.SafetyPolicyConfig.AuditRetentionDays > 0
+	return setting.SafetyPolicyActive() && setting.SafetyPolicyConfig.AuditRetentionDays > 0
 }
 
 func (safetyAuditCleanupHandler) Interval() time.Duration { return 6 * time.Hour }

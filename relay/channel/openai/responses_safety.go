@@ -35,7 +35,7 @@ type responsesSafetyGuard struct {
 }
 
 func newResponsesSafetyGuard(c *gin.Context, info *relaycommon.RelayInfo) *responsesSafetyGuard {
-	if !setting.SafetyPolicyConfig.Enabled {
+	if !setting.SafetyPolicyActive() {
 		return nil
 	}
 	return &responsesSafetyGuard{

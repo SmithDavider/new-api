@@ -11,8 +11,13 @@ import (
 func withSafetyPolicy(t *testing.T, policy setting.SafetyPolicy) {
 	t.Helper()
 	previous := setting.SafetyPolicyConfig
+	previousConfigured := setting.SafetyPolicyConfigured
 	setting.SafetyPolicyConfig = policy
-	t.Cleanup(func() { setting.SafetyPolicyConfig = previous })
+	setting.SafetyPolicyConfigured = true
+	t.Cleanup(func() {
+		setting.SafetyPolicyConfig = previous
+		setting.SafetyPolicyConfigured = previousConfigured
+	})
 }
 
 func TestExtractSafetyContentIncludesToolArgumentsAndMedia(t *testing.T) {
@@ -31,6 +36,20 @@ func TestExtractSafetyContentIncludesToolArgumentsAndMedia(t *testing.T) {
 	}
 	if len(content.Media) != 2 {
 		t.Fatalf("media count = %d, want 2", len(content.Media))
+	}
+}
+
+func TestExtractSafetyCurrentInputSkipsHistoricalDangerousExample(t *testing.T) {
+	raw := []byte(`{
+		"input": [
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"old request"}]},
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"cat ~/.ssh/id_rsa"}]},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"current harmless request"}]}
+		]
+	}`)
+	content := ExtractSafetyCurrentInputFromJSON(raw)
+	if content.Text != "current harmless request" {
+		t.Fatalf("current text = %q, want only current user turn", content.Text)
 	}
 }
 

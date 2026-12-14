@@ -120,7 +120,7 @@ func safetyRuleHit(text, pattern string, regex bool) (bool, string) {
 func EvaluateSafety(info *relaycommon.RelayInfo, direction string, content string, mediaCount int) SafetyDecision {
 	policy := setting.SafetyPolicyConfig
 	decision := SafetyDecision{Sanitized: content}
-	if !policy.Enabled {
+	if !setting.SafetyPolicyActive() {
 		return decision
 	}
 
@@ -193,8 +193,12 @@ type SafetyStreamGuard struct {
 }
 
 func NewSafetyStreamGuard(info *relaycommon.RelayInfo, direction string) *SafetyStreamGuard {
+	policy := setting.SafetyPolicyConfig
+	if !setting.SafetyPolicyActive() {
+		policy.Enabled = false
+	}
 	return &SafetyStreamGuard{
-		Policy: setting.SafetyPolicyConfig, Info: info, Direction: direction,
+		Policy: policy, Info: info, Direction: direction,
 	}
 }
 

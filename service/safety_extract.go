@@ -105,6 +105,45 @@ func ExtractSafetyContentFromJSON(raw []byte) SafetyExtractedContent {
 	return out
 }
 
+// ExtractSafetyCurrentInputFromJSON extracts the current user turn instead of
+// replaying every historical message. Codex sends the full conversation on each
+// request; scanning all history would repeatedly block on old examples.
+func ExtractSafetyCurrentInputFromJSON(raw []byte) SafetyExtractedContent {
+	var value map[string]any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return ExtractSafetyContentFromJSON(raw)
+	}
+	for _, key := range []string{"input", "messages"} {
+		items, ok := value[key].([]any)
+		if !ok {
+			continue
+		}
+		start := -1
+		for i, item := range items {
+			m, ok := item.(map[string]any)
+			if ok && strings.EqualFold(strings.TrimSpace(stringValue(m["role"])), "user") {
+				start = i
+			}
+		}
+		if start < 0 && len(items) > 0 {
+			start = len(items) - 1
+		}
+		if start >= 0 {
+			out := SafetyExtractedContent{}
+			extractSafetyJSON(items[start:], key, "", &out)
+			return out
+		}
+	}
+	return ExtractSafetyContentFromJSON(raw)
+}
+
+func stringValue(value any) string {
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return ""
+}
+
 func extractSafetyText(raw []byte) string {
 	out := ExtractSafetyContentFromJSON(raw)
 	return strings.TrimSpace(out.Text)

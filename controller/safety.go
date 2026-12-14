@@ -16,7 +16,7 @@ import (
 
 func checkSafetyInput(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	policy := setting.SafetyPolicySnapshot()
-	if !policy.Enabled {
+	if !setting.SafetyPolicyActive() {
 		return nil
 	}
 	storage, err := common.GetBodyStorage(c)
@@ -27,7 +27,7 @@ func checkSafetyInput(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPI
 	if err != nil {
 		return nil
 	}
-	content := service.ExtractSafetyContentFromJSON(raw)
+	content := service.ExtractSafetyCurrentInputFromJSON(raw)
 	mediaCount := len(content.Media)
 
 	moderationDecision := service.SafetyDecision{}

@@ -124,7 +124,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var streamFunctionCallNames []string
 	shouldSendLastResp := true
 	policy := setting.SafetyPolicyConfig
-	safetyEnabled := policy.Enabled && info.RelayFormat == types.RelayFormatOpenAI
+	safetyEnabled := setting.SafetyPolicyActive() && info.RelayFormat == types.RelayFormatOpenAI
 	safetyBuffered := safetyEnabled && (policy.DefaultMode != setting.SafetyModeAudit || policy.DangerousCommandMode != setting.SafetyModeAudit)
 	var safetyChunks []string
 	var safetyText strings.Builder
