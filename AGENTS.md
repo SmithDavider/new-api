@@ -18,7 +18,7 @@
   - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261214-2046`；
   - 请求体链路已调整为 96 MiB：nginx `client_max_body_size=100663296`，new-api `MAX_REQUEST_BODY_MB=96`，容器内存上限提升到 1 GiB；
   - 请求体磁盘缓存已启用：阈值 8 MiB、最大 512 MiB、目录 `/data/cache`；
-  - mihomo 的 `airport` provider 已配置 `proxy: DIRECT` 以打破订阅刷新循环；刷新后代理节点恢复，渠道 5 已实测 `/v1/responses` 返回 200；
+  - mihomo 的 `airport` provider 已配置 `proxy: DIRECT` 以打破订阅刷新循环；`Proxy` 已改为 `fallback`，仅在新加坡、日本、美国三个自动地区组间切换，并使用 `https://opencode.ai/inference/go/v1/models` 每 60 秒做 HTTP 200 健康检查；渠道 5 已实测 `/v1/responses` 返回 200；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
   - 公网入口已切换为 `https://smithdavider.cn:8443/new-api/v1`；Web UI 为 `https://smithdavider.cn:8443/new-api/`；
   - nginx 仅允许域名 `smithdavider.cn:8443`，使用 IP 或错误 Host 会被 `444`/TLS 握手拒绝；旧 443 明文入口已关闭，80 仅用于 ACME 和 HTTPS 跳转；
@@ -41,7 +41,8 @@
   - 渠道 5 的上游原生支持 Responses，不得再经过 `/v1/chat/completions` 转换；
   - nginx 与 new-api 的请求体上限必须保持同步，当前均为 96 MiB；图片 Base64 会额外增加约 1/3 体积；
   - 大请求优先使用磁盘缓存，磁盘空间不足或缓存目录不可用时应先处理再提高上限；
-  - mihomo 订阅 provider 必须直连拉取，业务代理使用地区组；若 provider 故障会表现为渠道 5 的 `upstream error: do request failed` / EOF；
+  - mihomo 订阅 provider 必须直连拉取，业务代理使用地区组；`Proxy` 采用新加坡→日本→美国 fallback，三个地区组均为 url-test，健康检查超时 5 秒且不启用 lazy；
+  - 若 mihomo 出现 `upstream error: do request failed` / EOF，优先检查 `Proxy` 当前选择、地区组延迟和 provider 更新时间；
   - 安全策略必须以已保存的 `SafetyPolicy` 为准，代码默认值不得在未保存时主动拦截；
   - 当前 `media_policy=audit`，所有图片/文件均放行；如需阻断未审核媒体，将策略改为 `block_if_unscanned` 并配置兼容审核服务；
   - 公网不得再使用 IP、80 或 443 访问 API；正式入口固定为 `https://smithdavider.cn:8443/new-api/`；
