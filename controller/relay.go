@@ -65,6 +65,32 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	return err
 }
 
+func normalizeMediaInputAPIError(err *types.NewAPIError) *types.NewAPIError {
+	if err == nil || !service.IsMediaInputError(err) {
+		return err
+	}
+	return types.NewError(err, err.GetErrorCode(),
+		types.ErrOptionWithStatusCode(http.StatusBadRequest),
+		types.ErrOptionWithSkipRetry(),
+	)
+}
+
+func openAIErrorForClient(err *types.NewAPIError, mediaInput bool) types.OpenAIError {
+	result := err.ToOpenAIError()
+	if mediaInput {
+		result.Type = "invalid_request_error"
+	}
+	return result
+}
+
+func claudeErrorForClient(err *types.NewAPIError, mediaInput bool) types.ClaudeError {
+	result := err.ToClaudeError()
+	if mediaInput {
+		result.Type = "invalid_request_error"
+	}
+	return result
+}
+
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
@@ -88,19 +114,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
+			newAPIError = normalizeMediaInputAPIError(newAPIError)
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+			mediaInput := service.IsMediaInputError(newAPIError)
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
-				helper.WssError(c, ws, newAPIError.ToOpenAIError())
+				helper.WssError(c, ws, openAIErrorForClient(newAPIError, mediaInput))
 			case types.RelayFormatClaude:
 				c.JSON(newAPIError.StatusCode, gin.H{
 					"type":  "error",
-					"error": newAPIError.ToClaudeError(),
+					"error": claudeErrorForClient(newAPIError, mediaInput),
 				})
 			default:
 				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": newAPIError.ToOpenAIError(),
+					"error": openAIErrorForClient(newAPIError, mediaInput),
 				})
 			}
 		}
@@ -152,7 +180,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	tokens, err := service.EstimateRequestToken(c, meta, relayInfo)
 	if err != nil {
-		newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
+		newAPIError = normalizeMediaInputAPIError(types.NewError(err, types.ErrorCodeCountTokenFailed))
 		return
 	}
 
@@ -246,6 +274,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		default:
 			newAPIError = relayHandler(c, relayInfo)
 		}
+		newAPIError = normalizeMediaInputAPIError(newAPIError)
 
 		if newAPIError == nil {
 			relayInfo.LastError = nil
