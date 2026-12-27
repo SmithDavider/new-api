@@ -237,6 +237,25 @@ func TestResponsesRequestToChatCompletionsRequestToolsToolChoiceAndTextFormat(t 
 	assert.True(t, gjson.GetBytes(got.ResponseFormat.JsonSchema, "strict").Bool())
 }
 
+func TestResponsesRequestToChatCompletionsRequestNormalizesWrappedJSONSchema(t *testing.T) {
+	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}}`
+	rawFormat := `{"format":{"type":"json_schema","strict":true,"json_schema":{"name":"answer","strict":false,"schema":` + schema + `}}}`
+
+	got, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hello"),
+		Text:  json.RawMessage(rawFormat),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got.ResponseFormat)
+	assert.Equal(t, "json_schema", got.ResponseFormat.Type)
+	assert.Equal(t, "answer", gjson.GetBytes(got.ResponseFormat.JsonSchema, "name").String())
+	assert.True(t, gjson.GetBytes(got.ResponseFormat.JsonSchema, "strict").Bool())
+	assert.False(t, gjson.GetBytes(got.ResponseFormat.JsonSchema, "type").Exists())
+	assert.False(t, gjson.GetBytes(got.ResponseFormat.JsonSchema, "json_schema").Exists())
+	assert.Contains(t, string(got.ResponseFormat.JsonSchema), `"properties":{"z":{"type":"string"},"a":{"type":"number"}}`)
+}
+
 func TestResponsesRequestToChatCompletionsRequestCustomToolCallUsesFunctionEnvelope(t *testing.T) {
 	got, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{
 		Model: "gpt-test",

@@ -107,6 +107,40 @@ func TestChatCompletionsRequestToResponsesRequestPreservesQwenThinkingBudget(t *
 	}
 }
 
+func TestChatCompletionsRequestToResponsesRequestNormalizesWrappedJSONSchema(t *testing.T) {
+	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}}`
+	for _, tc := range []struct {
+		name   string
+		format string
+	}{
+		{
+			name:   "flat",
+			format: `{"name":"answer","strict":true,"schema":` + schema + `}`,
+		},
+		{
+			name:   "wrapped",
+			format: `{"type":"json_schema","strict":true,"json_schema":{"name":"answer","strict":false,"schema":` + schema + `}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ChatCompletionsRequestToResponsesRequest(&dto.GeneralOpenAIRequest{
+				Model:    "gpt-test",
+				Messages: []dto.Message{{Role: "user", Content: "hello"}},
+				ResponseFormat: &dto.ResponseFormat{
+					Type:       "json_schema",
+					JsonSchema: json.RawMessage(tc.format),
+				},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "json_schema", gjson.GetBytes(got.Text, "format.type").String())
+			assert.Equal(t, "answer", gjson.GetBytes(got.Text, "format.name").String())
+			assert.True(t, gjson.GetBytes(got.Text, "format.strict").Bool())
+			assert.False(t, gjson.GetBytes(got.Text, "format.json_schema").Exists())
+			assert.Contains(t, string(got.Text), `"properties":{"z":{"type":"string"},"a":{"type":"number"}}`)
+		})
+	}
+}
+
 func TestChatCompletionsRequestToResponsesRequestRejectsMultipleChoices(t *testing.T) {
 	_, err := ChatCompletionsRequestToResponsesRequest(&dto.GeneralOpenAIRequest{
 		Model: "gpt-test",
