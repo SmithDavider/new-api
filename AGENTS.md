@@ -18,6 +18,7 @@
   - 线上 AMD64 容器 `new-api-demo` 运行 `new-api-demo:amd64`，最近部署标签为 `deploy-20261214-2046`；
   - 请求体链路已调整为 96 MiB：nginx `client_max_body_size=100663296`，new-api `MAX_REQUEST_BODY_MB=96`，容器内存上限提升到 1 GiB；
   - 请求体磁盘缓存已启用：阈值 8 MiB、最大 512 MiB、目录 `/data/cache`；
+  - 请求体解压中间件（gzip/br/zstd）已补齐官方 zstd 解码器加固：8 MiB 最大窗口、受请求体上限约束的解码内存和单并发同步解码，并加入官方回归测试；
   - mihomo 的 `airport` provider 已配置 `proxy: DIRECT` 以打破订阅刷新循环；`Proxy` 为新加坡→日本→美国 fallback，`OpenCode` 为新加坡→日本→美国→DIRECT fallback，`opencode.ai` 走 `OpenCode` 专用组；健康检查每 60 秒请求 `https://opencode.ai/inference/go/v1/models` 并要求 HTTP 200；渠道 5 已实测 `/v1/responses` 返回 200；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
   - 公网入口已切换为 `https://smithdavider.cn:8443/new-api/v1`；Web UI 为 `https://smithdavider.cn:8443/new-api/`；
@@ -53,4 +54,4 @@
   - 不读取、打印或外传 OpenCode key、new-api token、SSH 私钥及其他凭据；
   - 不改数据库迁移或 SSH 配置，不自行切换 CC Switch 模式或供应商；
   - 所有项目级依赖安装到项目虚拟环境或容器内，避免污染全局环境。
-- 最后更新：2026-12-15
+- 最后更新：2026-12-27
