@@ -19,6 +19,7 @@
   - 请求体链路已调整为 96 MiB：nginx `client_max_body_size=100663296`，new-api `MAX_REQUEST_BODY_MB=96`，容器内存上限提升到 1 GiB；
   - 请求体磁盘缓存已启用：阈值 8 MiB、最大 512 MiB、目录 `/data/cache`；
   - 请求体解压中间件（gzip/br/zstd）已补齐官方 zstd 解码器加固：8 MiB 最大窗口、受请求体上限约束的解码内存和单并发同步解码，并加入官方回归测试；
+  - 已回移官方第一批 5 项修复：渠道缓存失败保护、reasoning 去重、JSON Schema 包装、图片 Base64/400 和渠道敏感配置/短 key 脱敏，并补充回归测试；
   - mihomo 的 `airport` provider 已配置 `proxy: DIRECT` 以打破订阅刷新循环；`Proxy` 为新加坡→日本→美国 fallback，`OpenCode` 为新加坡→日本→美国→DIRECT fallback，`opencode.ai` 走 `OpenCode` 专用组；健康检查每 60 秒请求 `https://opencode.ai/inference/go/v1/models` 并要求 HTTP 200；渠道 5 已实测 `/v1/responses` 返回 200；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
   - 公网入口已切换为 `https://smithdavider.cn:8443/new-api/v1`；Web UI 为 `https://smithdavider.cn:8443/new-api/`；
@@ -31,6 +32,7 @@
   - 线上已保存并启用 `SafetyPolicy`：危险命令 `block`、默认语义 `audit`、媒体 `audit`，`DangerousCommandPatterns` 已保存 42 条规则；图片请求直接转发并记录未审核媒体审计；
   - 入站只扫描当前用户轮次及其后的工具结果，不再重复扫描 Codex 历史消息；历史危险示例不会反复误拦，当前轮次命中会返回 `dangerous_command_blocked`。
 - 待办：
+  - 继续评估官方其余高价值功能（Responses WebSocket、custom tools、Responses 错误/终帧恢复等），需另行确认后实施；
   - 观察 Codex 长会话、工具调用、namespace/custom/tool_search、图片及推理回放等边界场景；
   - 如需继续扩展，再评估 Claude/Gemini 同类兼容及原生入口 namespace 展开；
   - 清理服务器旧源码副本和过期 `amd64-prev-*` 镜像前需先确认回滚窗口；
