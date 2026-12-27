@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -64,11 +65,84 @@ func parseStatusFilter(statusParam string) int {
 	}
 }
 
-func clearChannelInfo(channel *model.Channel) {
-	if channel.ChannelInfo.IsMultiKey {
-		channel.ChannelInfo.MultiKeyDisabledReason = nil
-		channel.ChannelInfo.MultiKeyDisabledTime = nil
+type channelResponse struct {
+	model.Channel
+	HasParamOverride bool `json:"has_param_override,omitempty"`
+}
+
+// channelForReader projects a copy of the stored channel so sensitive fields
+// are never exposed to readers without ChannelSensitiveWrite and getters are
+// not called on the stored object while listing.
+func channelForReader(stored *model.Channel, sensitive bool) channelResponse {
+	if stored == nil {
+		return channelResponse{}
 	}
+	view := channelResponse{Channel: *stored}
+	view.Key = ""
+	view.ChannelInfo.MultiKeyDisabledReason = nil
+	view.ChannelInfo.MultiKeyDisabledTime = nil
+	view.HasParamOverride = view.ParamOverride != nil && strings.TrimSpace(*view.ParamOverride) != ""
+	if sensitive {
+		return view
+	}
+	view.OtherInfo = ""
+	view.HeaderOverride = nil
+	view.ParamOverride = nil
+	view.Setting = nil
+	if stored.Setting != nil && strings.TrimSpace(*stored.Setting) != "" {
+		var routing struct {
+			ForceFormat           bool   `json:"force_format,omitempty"`
+			ThinkingToContent     bool   `json:"thinking_to_content,omitempty"`
+			PassThrough           bool   `json:"pass_through_body_enabled,omitempty"`
+			HTTPProtocol          string `json:"http_protocol,omitempty"`
+			HTTP2ConnectionShards int    `json:"http2_connection_shards,omitempty"`
+		}
+		if common.UnmarshalJsonStr(*stored.Setting, &routing) == nil {
+			if data, err := common.Marshal(routing); err == nil {
+				value := string(data)
+				view.Setting = &value
+			}
+		}
+	}
+	view.OtherSettings = modelUpdateSettings(stored.OtherSettings)
+	return view
+}
+
+func modelUpdateSettings(raw string) string {
+	var updates struct {
+		Check     bool     `json:"upstream_model_update_check_enabled,omitempty"`
+		Sync      bool     `json:"upstream_model_update_auto_sync_enabled,omitempty"`
+		CheckedAt int64    `json:"upstream_model_update_last_check_time,omitempty"`
+		Added     []string `json:"upstream_model_update_last_detected_models,omitempty"`
+		Removed   []string `json:"upstream_model_update_last_removed_models,omitempty"`
+		Ignored   []string `json:"upstream_model_update_ignored_models,omitempty"`
+	}
+	if raw == "" || common.UnmarshalJsonStr(raw, &updates) != nil {
+		return ""
+	}
+	data, err := common.Marshal(updates)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func channelsForReader(c *gin.Context, channels []*model.Channel) []channelResponse {
+	sensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	views := make([]channelResponse, 0, len(channels))
+	for _, ch := range channels {
+		if ch != nil {
+			views = append(views, channelForReader(ch, sensitive))
+		}
+	}
+	return views
+}
+
+func channelKeyPreview(key string) string {
+	if len(key) >= 16 && utf8.ValidString(key[:4]) {
+		return key[:4] + "****"
+	}
+	return "****"
 }
 
 func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
@@ -165,10 +239,6 @@ func GetAllChannels(c *gin.Context) {
 		}
 	}
 
-	for _, datum := range channelData {
-		clearChannelInfo(datum)
-	}
-
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
 	var results []struct {
 		Type  int64
@@ -184,7 +254,7 @@ func GetAllChannels(c *gin.Context) {
 		typeCounts[r.Type] = r.Count
 	}
 	common.ApiSuccess(c, gin.H{
-		"items":       channelData,
+		"items":       channelsForReader(c, channelData),
 		"total":       total,
 		"page":        pageInfo.GetPage(),
 		"page_size":   pageInfo.GetPageSize(),
@@ -378,15 +448,11 @@ func SearchChannels(c *gin.Context) {
 
 	pagedData := channelData[startIdx:endIdx]
 
-	for _, datum := range pagedData {
-		clearChannelInfo(datum)
-	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"items":       pagedData,
+			"items":       channelsForReader(c, pagedData),
 			"total":       total,
 			"type_counts": typeCounts,
 		},
@@ -405,14 +471,8 @@ func GetChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if channel != nil {
-		clearChannelInfo(channel)
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    channel,
-	})
+	sensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	common.ApiSuccess(c, channelForReader(channel, sensitive))
 	return
 }
 
@@ -1011,8 +1071,8 @@ func UpdateChannel(c *gin.Context) {
 	// Always copy the original ChannelInfo so that fields like IsMultiKey and MultiKeySize are retained.
 	channel.ChannelInfo = originChannel.ChannelInfo
 
-	if channelHasSensitiveChanges(&channel, originChannel, requestData) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	sensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	if channelHasSensitiveChanges(&channel, originChannel, requestData) && !sensitive {
 		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
 		return
 	}
@@ -1133,12 +1193,10 @@ func UpdateChannel(c *gin.Context) {
 		"name":           channel.Name,
 		"changed_fields": changedFields,
 	})
-	channel.Key = ""
-	clearChannelInfo(&channel.Channel)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    channel,
+		"data":    channelForReader(&channel.Channel, sensitive),
 	})
 	return
 }
@@ -1603,11 +1661,8 @@ func ManageMultiKeys(c *gin.Context) {
 				}
 			}
 
-			// Create key preview (first 10 chars)
-			keyPreview := key
-			if len(key) > 10 {
-				keyPreview = key[:10] + "..."
-			}
+			// Status never returns a full key. Show only a short, valid prefix.
+			keyPreview := channelKeyPreview(key)
 
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
 				Index:        i,
