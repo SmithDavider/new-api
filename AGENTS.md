@@ -20,6 +20,7 @@
   - 请求体磁盘缓存已启用：阈值 8 MiB、最大 512 MiB、目录 `/data/cache`；
   - 请求体解压中间件（gzip/br/zstd）已补齐官方 zstd 解码器加固：8 MiB 最大窗口、受请求体上限约束的解码内存和单并发同步解码，并加入官方回归测试；
   - 已回移官方第一批 5 项修复：渠道缓存失败保护、reasoning 去重、JSON Schema 包装、图片 Base64/400 和渠道敏感配置/短 key 脱敏，并补充回归测试；
+  - 已新增渠道 6「go-beam」专用于 `beam-contributor`（优先级 1）：使用 Advanced Custom `/v1/responses -> /v1/chat/completions` + `openai_responses_to_openai_chat_completions`，规避 OpenCode `/responses` 对仅工具调用 assistant 消息的 `messages[268].content` 400；渠道 5 保持不变；
   - mihomo 的 `airport` provider 已配置 `proxy: DIRECT` 以打破订阅刷新循环；`Proxy` 为新加坡→日本→美国 fallback，`OpenCode` 为新加坡→日本→美国→DIRECT fallback，`opencode.ai` 走 `OpenCode` 专用组；健康检查每 60 秒请求 `https://opencode.ai/inference/go/v1/models` 并要求 HTTP 200；渠道 5 已实测 `/v1/responses` 返回 200；
   - 渠道 5「go」已将 `/v1/responses` 路由配置为上游 `/v1/responses` + `Native forwarding`，`/v1/chat/completions` 同样保持原生；
   - 公网入口已切换为 `https://smithdavider.cn:8443/new-api/v1`；Web UI 为 `https://smithdavider.cn:8443/new-api/`；
@@ -42,6 +43,7 @@
   - 本地仓库是唯一权威源码；无远端，每次代码改动先提交，再按手工流程部署并打 `deploy-*` 标签；
   - 线上源码副本 `/opt/new-api/source/new-api-source` 非 Git 仓库，部署文件为 `/opt/new-api/compose.amd64.yml`；
   - 渠道 5 的上游原生支持 Responses，不得再经过 `/v1/chat/completions` 转换；
+  - 渠道 6「go-beam」专用于 `beam-contributor`：仅在渠道 6 使用 Responses→Chat 转换，渠道 5 继续原生 Responses 转发；
   - nginx 与 new-api 的请求体上限必须保持同步，当前均为 96 MiB；图片 Base64 会额外增加约 1/3 体积；
   - 大请求优先使用磁盘缓存，磁盘空间不足或缓存目录不可用时应先处理再提高上限；
   - mihomo 订阅 provider 必须直连拉取，业务代理使用地区组；`Proxy` 采用新加坡→日本→美国 fallback，`OpenCode` 额外以 DIRECT 兜底，三个地区组均为 url-test，健康检查超时 5 秒且不启用 lazy；
